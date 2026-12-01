@@ -49,6 +49,15 @@ func (h *Handler) GetDashboardOverview(c *gin.Context) {
 		}
 	}
 
+	// 历史日期（日终口径）缓存 5 分钟：日终数据一天内不会变，避免重复全量打上游
+	// 注意按"用户请求的日期"做 key，周末请求也能命中（实际交易日会归一到上一个交易日）
+	if reqDate != time.Now().In(time.FixedZone("CST", 8*3600)).Format("20060102") && !refresh {
+		if cached, ok := histOvGet(reqDate); ok {
+			response.Success(c, cached)
+			return
+		}
+	}
+
 	// 当天且实时快照可用 → 跳过只产出日终口径的昂贵抓取（结果随后整体被实时快照覆盖）
 	fastRT := false
 	if reqDate == time.Now().Format("20060102") {
@@ -154,10 +163,22 @@ func (h *Handler) GetDashboardOverview(c *gin.Context) {
 		}
 	}
 
+	// 请求日可能是周末/节假日：上面已回退到最近的真实交易日，日终口径必须跟着归一，
+	// 否则连板天梯/概念热度会按周末去抓（空），情绪快照还会写到错误日期上。
+	if !fastRT {
+		eodDate = tradeDate
+	}
+
 	// 1. Fetch major indices (Eastmoney push2 is unreachable from this host; realtime path uses Tencent below)
 	indices := []gin.H{}
 	if !fastRT {
 		indices = fetchMajorIndicesRobust()
+		// 历史日期：用腾讯 5 日分时的收盘价按交易日计算三大指数涨跌（实时源只给当天）
+		if tradeDate != time.Now().In(time.FixedZone("CST", 8*3600)).Format("20060102") {
+			if hist := fetchHistoricalIndices(tradeDate); len(hist) > 0 {
+				indices = hist
+			}
+		}
 	}
 
 	// 2. Total market amount (成交额) - unit: 万亿元
@@ -338,8 +359,9 @@ func (h *Handler) GetDashboardOverview(c *gin.Context) {
 	}
 
 	// 13. Save to DB for future fallback
-	if !fastRT {
-			saveSentimentToDB(eodDate, sentimentScore, int(upLimitCount), int(downLimitCount), int(brokenCount), highestBoard, totalAmountWanYi, upCount, downCount, flatCount)
+	// 只在"真实交易日 + 拿到 Tushare 日终数据"时落库，避免把周末/节假日请求写成假记录
+	if !fastRT && snapshot != nil && snapshot.TotalAmountWanYi > 0 && isWeekdayDate(tradeDate) {
+		saveSentimentToDB(tradeDate, sentimentScore, int(upLimitCount), int(downLimitCount), int(brokenCount), highestBoard, totalAmountWanYi, upCount, downCount, flatCount)
 	}
 
 	// Compute volume change in 亿 for frontend display
@@ -426,6 +448,8 @@ func (h *Handler) GetDashboardOverview(c *gin.Context) {
 
 	if dataMode == "realtime" {
 		ovCacheSet(reqDate, payload)
+	} else {
+		histOvSet(reqDate, payload)
 	}
 	response.Success(c, payload)
 }
@@ -2509,6 +2533,84 @@ func ovCacheSet(key string, v gin.H) {
 	ovCacheMu.Lock()
 	ovCacheKey, ovCacheVal, ovCacheAt = key, v, time.Now()
 	ovCacheMu.Unlock()
+}
+
+// ---------- 历史日期（日终口径）结果缓存，5 分钟 ----------
+
+const histOvTTL = 5 * time.Minute
+
+var (
+	histOvMu    sync.Mutex
+	histOvCache = map[string]gin.H{}
+	histOvAt    = map[string]time.Time{}
+)
+
+func histOvGet(key string) (gin.H, bool) {
+	histOvMu.Lock()
+	defer histOvMu.Unlock()
+	v, ok := histOvCache[key]
+	if !ok || time.Since(histOvAt[key]) >= histOvTTL {
+		return nil, false
+	}
+	return v, true
+}
+
+func histOvSet(key string, v gin.H) {
+	histOvMu.Lock()
+	if len(histOvCache) > 100 { // 简单清理，避免长期运行无限增长
+		histOvCache = map[string]gin.H{}
+		histOvAt = map[string]time.Time{}
+	}
+	histOvCache[key] = v
+	histOvAt[key] = time.Now()
+	histOvMu.Unlock()
+}
+
+// isWeekdayDate 判断是否为工作日（周末不写情绪快照；节假日由"有无 Tushare 日终数据"再兜一层）
+func isWeekdayDate(d string) bool {
+	t, err := time.Parse("20060102", d)
+	if err != nil {
+		return false
+	}
+	return t.Weekday() != time.Saturday && t.Weekday() != time.Sunday
+}
+
+// fetchHistoricalIndices 用腾讯 5 日分时的收盘价，计算历史交易日三大指数涨跌幅
+// （实时源只给当天，历史日期原来指数卡是空的）
+func fetchHistoricalIndices(tradeDate string) []gin.H {
+	defs := []struct{ code, name string }{
+		{"sh000001", "上证指数"},
+		{"sz399001", "深证成指"},
+		{"sz399006", "创业板指"},
+	}
+	out := make([]gin.H, 0, len(defs))
+	for _, d := range defs {
+		s := fetchTencentDaySeries(d.code)
+		if s == nil || len(s.Days) == 0 {
+			continue
+		}
+		idx := -1
+		for i, day := range s.Days {
+			if day == tradeDate {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 || idx+1 >= len(s.Days) {
+			continue
+		}
+		cur, prev := s.Close[tradeDate], s.Close[s.Days[idx+1]]
+		if cur <= 0 || prev <= 0 {
+			continue
+		}
+		out = append(out, gin.H{
+			"name":       d.name,
+			"price":      cur,
+			"change":     cur - prev,
+			"change_pct": (cur/prev - 1) * 100,
+		})
+	}
+	return out
 }
 
 // ---------- 实时路径的日终数据缓存（连板天梯/概念热度/前日成交额，10 分钟） ----------
