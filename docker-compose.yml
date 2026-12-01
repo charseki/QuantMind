@@ -1,0 +1,135 @@
+version: '3.8'
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: quantmind-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:-change-me-root}"
+      MYSQL_DATABASE: quantmind
+      MYSQL_USER: quantmind
+      MYSQL_PASSWORD: "${DB_PASSWORD:-change-me-db-password}"
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - quantmind-net
+    restart: unless-stopped
+    command: --default-authentication-plugin=mysql_native_password --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p$$MYSQL_ROOT_PASSWORD"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: quantmind-rabbitmq
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - quantmind-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      network: host
+    container_name: quantmind-backend
+    environment:
+      SERVER_PORT: "8080"
+      GIN_MODE: release
+      DB_DRIVER: mysql
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_USER: quantmind
+      DB_PASSWORD: "${DB_PASSWORD:-change-me-db-password}"
+      DB_NAME: quantmind
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+      JWT_SECRET: "${JWT_SECRET:-dev-only-change-me}"
+      ADMIN_USER: "${ADMIN_USER:-admin}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-dev-only-change-me}"
+      TUSHARE_TOKEN: "${TUSHARE_TOKEN:-}"
+      AI_DECISION_API_KEY: "${AI_DECISION_API_KEY:-}"
+      AKSHARE_SERVICE_URL: "http://akshare:9090"
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      akshare:
+        condition: service_healthy
+    networks:
+      - quantmind-net
+    restart: unless-stopped
+    dns:
+      - 223.5.5.5
+      - 8.8.8.8
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  akshare:
+    build:
+      context: ./backend/akshare_service
+      dockerfile: Dockerfile
+      network: host
+    container_name: quantmind-akshare
+    ports:
+      - "127.0.0.1:9091:9090"
+    networks:
+      - quantmind-net
+    restart: unless-stopped
+    dns:
+      - 223.5.5.5
+      - 8.8.8.8
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9090/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      network: host
+    container_name: quantmind-frontend
+    ports:
+      - "127.0.0.1:8888:80"
+    depends_on:
+      - backend
+    networks:
+      - quantmind-net
+    restart: unless-stopped
+    dns:
+      - 223.5.5.5
+      - 8.8.8.8
+
+volumes:
+  mysql_data:
+  rabbitmq_data:
+
+networks:
+  quantmind-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
