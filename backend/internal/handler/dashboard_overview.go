@@ -104,7 +104,10 @@ func (h *Handler) GetDashboardOverview(c *gin.Context) {
 			}()
 			go func() {
 				defer eodWg.Done()
-				_, eodPrev = fetchTotalAmountWithPrev(eodDate, nil)
+				// “前日成交额” = 上一交易日（eodDate）自己的全市场成交额。
+				// 注意两点：① 不能取 eodDate 的“前一天”（那是大前日，缩量/放量会算错一天）；
+				// ② 必须用全市场个股口径，指数口径只含成分股成交额（约少 25%）。
+				eodPrev = fetchPreviousDayAmount(reqDate)
 			}()
 			eodWg.Wait()
 			log.Printf("[DashboardOverview] EOD parts fetched in %dms (ladder=%d概念=%d prev=%.4f万亿)",
@@ -367,6 +370,11 @@ func (h *Handler) GetDashboardOverview(c *gin.Context) {
 			tradeDate = reqDate
 			dataMode = "realtime"
 			asOf = rt.AsOf
+			// 收盘后新浪/腾讯的行情时间会随刷新时刻继续前移（真实行情停在 15:00），
+			// 角标按真实收盘时间显示，不拿刷新时刻冒充行情时间。
+			if len(asOf) >= 8 && asOf > "15:00:00" {
+				asOf = "15:00:00"
+			}
 			distribution = rt.Distribution
 			upCount, downCount, flatCount = rt.UpCount, rt.DownCount, rt.FlatCount
 			totalAmountWanYi = rt.TotalAmountWanYi
@@ -637,8 +645,31 @@ func fetchTotalAmountFromEastmoney() float64 {
 	return totalAmount / 1e12
 }
 
+// fetchAllStockAmountForDate 返回指定交易日的全市场成交额（万亿），
+// 口径与当日实时快照/Tushare daily 一致：全部 A 股 amount 求和。
+// 指数口径（index_daily）只含成分股成交额，会明显偏小，这里不用。
+func fetchAllStockAmountForDate(tradeDate string) float64 {
+	if snap := fetchTushareMarketDaily(tradeDate); snap != nil && snap.TotalAmountWanYi > 0 && snap.TotalAmountWanYi < 100 {
+		return snap.TotalAmountWanYi
+	}
+	return 0
+}
+
 func fetchPreviousDayAmount(tradeDate string) float64 {
-	// Method 1: Try DB for previous day sentiment
+	// Method 1: 上一交易日的全市场成交额（Tushare daily 全部个股求和，口径与当日一致）。
+	// 往前最多找 3 个工作日，避开节假日。
+	for i := 1; i <= 3; i++ {
+		prevDate := getPreviousTradingDate(tradeDate, i)
+		if prevDate == "" {
+			break
+		}
+		if prevAmount := fetchAllStockAmountForDate(prevDate); prevAmount > 0 {
+			log.Printf("[PrevAmount] From Tushare daily(%s): %.4f 万亿", prevDate, prevAmount)
+			return prevAmount
+		}
+	}
+
+	// Method 2: Try DB for previous day sentiment
 	var sentiments []model.MarketSentiment
 	displayDate := formatTradeDateForDisplay(tradeDate)
 	repository.DB.Where("trade_date < ? AND total_amount > 0", displayDate).
@@ -648,7 +679,7 @@ func fetchPreviousDayAmount(tradeDate string) float64 {
 		return sentiments[0].TotalAmount
 	}
 
-	// Method 2: Try Tushare index_daily for previous trading day
+	// Method 3: Try Tushare index_daily for previous trading day (口径偏小，仅兜底)
 	prevDate := getPreviousTradingDate(tradeDate, 1)
 	if prevDate != "" {
 		prevAmount := fetchTushareIndexAmount(prevDate)

@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { getDashboard, getConceptHeat, getSectorFundFlow, getSectorHeat, getTsLimitStats, getTsLimitStep, getTsMoneyflow, getTsRealTimeStats, getDashboardOverview } from '../services/api'
+import { getDashboard, getConceptHeat, getSectorFundFlow, getSectorHeat, getTsLimitStats, getTsLimitStep, getTsMoneyflow, getTsRealTimeStats, getDashboardOverview, getAmountAnalysis } from '../services/api'
 import { BarChart3, TrendingUp, TrendingDown, Activity, Flame, Crown, AlertTriangle, DollarSign, Users, Zap, ArrowUp, ArrowDown, RefreshCw, Lightbulb, Eye, ChevronLeft, ChevronRight, Maximize, Minimize, Calendar } from 'lucide-react'
-import { AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
+import { AreaChart, Area, BarChart, Bar, LineChart, Line, ComposedChart, Cell, ReferenceLine, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
 
 // ==================== Modern Calendar Picker for Dashboard ====================
 function DashboardCalendar({ date, onChange }) {
@@ -179,6 +179,9 @@ export default function DashboardPage() {
   // Dashboard Overview (大盘速览+涨跌分布+情绪温度)
   const [overview, setOverview] = useState(null)
 
+  // 成交分析（每小时累计成交额+量价总结）
+  const [amountAnalysis, setAmountAnalysis] = useState(null)
+
   // Tushare-backed real-time stats
   const [tsStats, setTsStats] = useState(null)
   // Tushare-backed limit stats
@@ -241,7 +244,7 @@ export default function DashboardPage() {
     setMoneyflowPage(1)
     try {
       const [dashRes, conceptRes, sectorFlowRes, conceptFlowRes, sectorHeatRes,
-             overviewRes, tsStatsRes, tsLimitRes, tsStepRes, tsMoneyflowRes] = await Promise.all([
+             overviewRes, tsStatsRes, tsLimitRes, tsStepRes, tsMoneyflowRes, amountRes] = await Promise.all([
         retryFetch(() => getDashboard({ date })),
         retryFetch(() => getConceptHeat({ page: 1, page_size: 100 })),
         retryFetch(() => getSectorFundFlow({ category: 'sector', page: 1, page_size: 100 })),
@@ -254,6 +257,8 @@ export default function DashboardPage() {
         retryFetch(() => getTsLimitStats({ trade_date: tsDate })),
         retryFetch(() => getTsLimitStep({ trade_date: tsDate })),
         retryFetch(() => getTsMoneyflow({ trade_date: tsDate, category: 'stock', page: 1, page_size: MONEYFLOW_PAGE_SIZE })),
+        // 成交分析
+        retryFetch(() => getAmountAnalysis({ trade_date: tsDate })),
       ])
 
       if (dashRes?.code === 0) setData(dashRes.data || null)
@@ -275,6 +280,7 @@ export default function DashboardPage() {
       if (tsLimitRes?.code === 0) setTsLimitData(tsLimitRes.data || null)
       if (tsStepRes?.code === 0) setTsLimitStep(tsStepRes.data || null)
       if (tsMoneyflowRes?.code === 0) setTsMoneyflow(tsMoneyflowRes.data || null)
+      if (amountRes?.code === 0) setAmountAnalysis(amountRes.data || null)
     } catch (e) { console.error(e) }
     setLoading(false)
   }
@@ -308,6 +314,11 @@ export default function DashboardPage() {
           if (mfr?.code === 0) setTsMoneyflow(mfr.data)
           break
         }
+        case 'amount': {
+          const ar = await retryFetch(() => getAmountAnalysis({ trade_date: tsDate, refresh: 'true' }))
+          if (ar?.code === 0) setAmountAnalysis(ar.data)
+          break
+        }
       }
     } catch(e) { console.error(e) }
   }
@@ -328,7 +339,6 @@ export default function DashboardPage() {
   const overviewUpCount = overview?.up_count || 0
   const overviewDownCount = overview?.down_count || 0
   // total_amount is now in 万亿 from backend
-  const overviewTotalAmount = overview?.total_amount || 0
 
   // Board ladder from overview API (new) or tsLimitStep (fallback)
   const overviewBoardLadder = Array.isArray(overview?.board_ladder) ? overview.board_ladder : []
@@ -387,11 +397,50 @@ export default function DashboardPage() {
     return v.toFixed(0) + '万'
   }
 
-  // Format 万亿 display
-  const formatWanYi = (v) => {
-    if (!v || v === 0) return '---'
-    return v.toFixed(2) + '万亿'
+  // 成交分析：亿元值格式化（>=10000 亿按万亿显示）
+  const formatAmountYi = (v) => {
+    if (v === null || v === undefined) return '---'
+    return v >= 10000 ? (v / 10000).toFixed(2) + '万亿' : v.toFixed(2) + '亿'
   }
+
+  // 成交分析-趋势行：今日-前日（带正负号，保留 2 位小数）
+  const formatTrendYi = (v) => {
+    if (v === null || v === undefined) return '---'
+    return (v > 0 ? '+' : '') + v.toFixed(2) + '亿'
+  }
+
+  // 成交分析-分时曲线（"0930" -> "09:30"）
+  const fmtHM = (t) => (t && t.length === 4 ? t.slice(0, 2) + ':' + t.slice(2) : (t || ''))
+  const amountCutoffs = amountAnalysis?.cutoffs?.length
+    ? amountAnalysis.cutoffs
+    : [{ key: '1030', label: '10:30' }, { key: '1130', label: '11:30' }, { key: '1400', label: '14:00' }, { key: '1500', label: '15:00' }]
+  const amountSeries = amountAnalysis?.series
+  const hasAmountSeries = !!amountSeries?.times?.length
+  const amountChartData = hasAmountSeries
+    ? amountSeries.times.map((t, i) => {
+        const today = amountSeries.today?.[i] ?? null
+        const prev = amountSeries.prev?.[i] ?? null
+        return { idx: i, time: t, today, prev, diff: today !== null && prev !== null ? today - prev : null }
+      })
+    : []
+  const amountMaxIdx = Math.max(amountChartData.length - 1, 1)
+  const amountTickIdx = hasAmountSeries
+    ? ['0930', '1030', '1130', '1400', '1500'].map(t => amountSeries.times.indexOf(t)).filter(i => i >= 0)
+    : []
+  const amountDiffs = amountChartData.map(d => d.diff).filter(v => v !== null)
+  const amountBarMax = amountDiffs.length ? Math.max(...amountDiffs, 0) : 0
+  const amountBarMin = amountDiffs.length ? Math.min(...amountDiffs, 0) : 0
+  const amountBarDomain = [
+    Math.floor((amountBarMin * 1.15) / 100) * 100,
+    Math.ceil((amountBarMax * 1.15) / 100) * 100,
+  ]
+  const fmtAxisAmount = (v) => (Math.abs(v) >= 10000 ? (v / 10000).toFixed(2) + '万亿' : v.toFixed(0) + '亿')
+
+  // 头部大数字：最近一个已到时点的总成交额 / 较前一日增减
+  const amountLatest = [...amountCutoffs].reverse().find(c => c.today !== null && c.today !== undefined)
+  const amountLatestTrend = amountLatest?.trend
+  const amountLatestPct = amountLatest?.prev ? (amountLatest.trend / amountLatest.prev) * 100 : null
+  const fmtBigAmount = (v) => (v >= 10000 ? (v / 10000).toFixed(2) + '万亿元' : Math.round(v) + '亿元')
 
   const currentFlows = flowTab === 'sector' ? sectorFlows : conceptFlows
   const currentLimitStocks = limitTab === 'up' ? limitUpStocks : (limitTab === 'down' ? limitDownStocks : brokenStocks)
@@ -553,7 +602,7 @@ export default function DashboardPage() {
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4">
           {/* Index Cards */}
-          <div className="col-span-1 md:col-span-7">
+          <div className="col-span-1 md:col-span-7 flex flex-col justify-center">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3 mb-3">
               {(indices.length > 0 ? indices : [
                 { name: '上证指数', price: 0, change: 0, change_pct: 0 },
@@ -598,38 +647,6 @@ export default function DashboardPage() {
               </div>
               <span className="text-xs font-bold text-green-500">跌 {overviewDownCount || tsSentiment.down_count || 0}</span>
             </div>
-            {/* Total Amount - 万亿元 */}
-            <div className="mt-2 px-1 flex items-center gap-3">
-              <span className="text-xs text-gray-500">成交 <span className="font-bold text-gray-800">{formatWanYi(overviewTotalAmount || tsSentiment.total_amount || 0)}</span></span>
-              {(() => {
-                // Use backend-computed volume_change_yi (unit: 亿) for accuracy
-                const volumeChangeYi = overview?.volume_change_yi
-                if (volumeChangeYi && volumeChangeYi !== 0) {
-                  const diff = volumeChangeYi
-                  return (
-                    <span className={`text-xs ${diff > 0 ? 'text-red-400' : 'text-green-400'}`}>
-                      较前日 {diff > 0 ? '放量' : '缩量'}{diff > 0 ? '+' : ''}{Math.round(diff)}亿
-                    </span>
-                  )
-                }
-                // Fallback: compute from sentimentHistory
-                if (sentimentHistory.length > 1) {
-                  const prev = sentimentHistory[sentimentHistory.length - 2]?.total_amount || 0
-                  const curr = overviewTotalAmount || tsSentiment.total_amount || 0
-                  if (prev > 0 && curr > 0) {
-                    const diff = (curr - prev) * 10000 // 万亿 -> 亿
-                    if (Math.abs(diff) > 1) {
-                      return (
-                        <span className={`text-xs ${diff > 0 ? 'text-red-400' : 'text-green-400'}`}>
-                          较前日 {diff > 0 ? '放量' : '缩量'}{diff > 0 ? '+' : ''}{Math.round(diff)}亿
-                        </span>
-                      )
-                    }
-                  }
-                }
-                return null
-              })()}
-            </div>
           </div>
 
           {/* Quick Stats */}
@@ -647,6 +664,153 @@ export default function DashboardPage() {
                 <p className="text-lg font-bold" style={{ color: item.color }}>{item.value}<span className="text-[10px] ml-0.5 font-normal text-gray-400">{item.suffix}</span></p>
               </div>
             ))}
+          </div>
+        </div>
+      </div>
+
+      {/* ==================== 成交分析 ==================== */}
+      <div className="glass-card p-4">
+        <h3 className="text-sm font-semibold mb-3 flex items-center gap-2 text-gray-800">
+          <Activity size={16} style={{ color: '#513CC8' }} /> 成交分析
+          {amountAnalysis?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({amountAnalysis.trade_date})</span>}
+          <RefreshBtn onClick={() => refreshSection('amount')} />
+        </h3>
+        {/* 头部指标：总成交额 / 较前一日增减 */}
+        {amountLatest && (
+          <div className="mb-3 grid grid-cols-1 sm:grid-cols-2 rounded-xl border border-gray-100 bg-[#FAFBFC] overflow-hidden">
+            <div className="px-4 py-2.5">
+              <p className="text-xs text-gray-500 mb-0.5">沪深京三市总成交额</p>
+              <p className="text-2xl font-bold text-gray-800 leading-tight">{fmtBigAmount(amountLatest.today)}</p>
+            </div>
+            <div className="px-4 py-2.5 sm:border-l border-t sm:border-t-0 border-gray-100">
+              <p className="text-xs text-gray-500 mb-0.5">较前一日{amountLatestTrend >= 0 ? '放量' : '缩量'}</p>
+              <p className={`text-2xl font-bold leading-tight flex items-center gap-1 ${amountLatestTrend >= 0 ? 'text-red-500' : 'text-green-500'}`}>
+                {amountLatestTrend >= 0 ? <TrendingUp size={18} /> : <TrendingDown size={18} />}
+                {fmtBigAmount(Math.abs(amountLatestTrend))}
+                {amountLatestPct !== null && (
+                  <span className="text-xs font-medium ml-1.5">({amountLatestPct >= 0 ? '+' : ''}{amountLatestPct.toFixed(2)}%)</span>
+                )}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* 分时量能：今日/前日累计成交额折线 + 每分钟较前一日增减柱 */}
+        {hasAmountSeries && (
+          <div className="mt-3 rounded-xl border border-gray-100 bg-[#FAFBFC] px-3 pt-3 pb-2">
+            {/* 图例 */}
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 mb-2 text-[11px] text-gray-600">
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block w-5 h-[2px] rounded" style={{ background: '#2563EB' }} />今日三市成交
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block w-5 h-[2px] rounded" style={{ background: '#F59E0B' }} />前日三市成交
+              </span>
+              <span className="flex items-center gap-3 ml-auto">
+                <span className="flex items-center gap-1">
+                  <span className="inline-block w-2.5 h-2.5 rounded-[2px]" style={{ background: '#EF4444' }} />放量
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="inline-block w-2.5 h-2.5 rounded-[2px]" style={{ background: '#22C55E' }} />缩量
+                </span>
+                <span className="text-gray-400">较前一日增减</span>
+              </span>
+            </div>
+            {/* 累计成交额折线（今日带渐变面积） */}
+            <div className="w-full" style={{ height: 214 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={amountChartData} margin={{ top: 6, right: 10, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="amountTodayFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#2563EB" stopOpacity={0.22} />
+                      <stop offset="100%" stopColor="#2563EB" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid vertical={false} stroke="#EDF1F6" />
+                  <XAxis
+                    dataKey="idx" type="number" domain={[0, amountMaxIdx]}
+                    ticks={amountTickIdx} tickFormatter={(i) => (amountSeries?.times[i] === '1130' ? '11:30/13:00' : fmtHM(amountSeries?.times[i]))}
+                    tick={{ fontSize: 10, fill: '#94A3B8' }} tickLine={false} axisLine={{ stroke: '#E2E8F0' }}
+                    height={22}
+                  />
+                  <YAxis
+                    tick={{ fontSize: 10, fill: '#94A3B8' }} tickLine={false} axisLine={false}
+                    width={56} domain={['auto', 'auto']} tickFormatter={fmtAxisAmount}
+                  />
+                  <Tooltip
+                    formatter={(v, n) => [formatAmountYi(v), n === 'today' ? '今日' : '前日']}
+                    labelFormatter={(i) => fmtHM(amountSeries?.times[i])}
+                    contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #E5E7EB' }}
+                  />
+                  <Area type="monotone" dataKey="today" stroke="#2563EB" strokeWidth={2.2} fill="url(#amountTodayFill)" dot={false} activeDot={{ r: 3 }} name="today" connectNulls={false} />
+                  <Line type="monotone" dataKey="prev" stroke="#F59E0B" strokeWidth={2.2} dot={false} activeDot={{ r: 3 }} name="prev" connectNulls={false} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+            {/* 每分钟较前一日增减：缩量绿 / 放量红 */}
+            <div className="w-full" style={{ height: 90 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={amountChartData} margin={{ top: 0, right: 10, left: 0, bottom: 0 }} barCategoryGap={0}>
+                  <XAxis dataKey="idx" type="number" domain={[0, amountMaxIdx]} tick={false} axisLine={false} height={4} />
+                  <YAxis tick={false} axisLine={false} tickLine={false} width={56} domain={amountBarDomain} />
+                  <ReferenceLine y={0} stroke="#E2E8F0" />
+                  <Tooltip
+                    formatter={(v) => [formatTrendYi(v), '较前日']}
+                    labelFormatter={(i) => fmtHM(amountSeries?.times[i])}
+                    contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #E5E7EB' }}
+                  />
+                  <Bar dataKey="diff" barSize={4} name="较前日">
+                    {amountChartData.map((d, i) => (
+                      <Cell key={i} fill={d.diff === null ? 'transparent' : (d.diff >= 0 ? 'rgba(239,68,68,0.85)' : 'rgba(34,197,94,0.85)')} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4">
+          {/* 每小时累计成交额 */}
+          <div className="col-span-1 md:col-span-5 overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-gray-400 border-b border-gray-100">
+                  <th className="text-left font-normal py-1.5 pr-2 whitespace-nowrap">每小时统计</th>
+                  {amountCutoffs.map(c => (
+                    <th key={c.key} className="text-right font-normal py-1.5 pl-2 whitespace-nowrap">截止{c.label}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                <tr className="border-b border-gray-50">
+                  <td className="py-2 text-gray-600 whitespace-nowrap">今日</td>
+                  {amountCutoffs.map(c => (
+                    <td key={c.key} className="py-2 text-right font-semibold text-gray-800 tabular-nums whitespace-nowrap">{formatAmountYi(c.today)}</td>
+                  ))}
+                </tr>
+                <tr className="border-b border-gray-50">
+                  <td className="py-2 text-gray-500 whitespace-nowrap">前日</td>
+                  {amountCutoffs.map(c => (
+                    <td key={c.key} className="py-2 text-right text-gray-500 tabular-nums whitespace-nowrap">{formatAmountYi(c.prev)}</td>
+                  ))}
+                </tr>
+                <tr>
+                  <td className="py-2 text-gray-500 whitespace-nowrap">趋势</td>
+                  {amountCutoffs.map(c => (
+                    <td key={c.key} className={`py-2 text-right font-medium tabular-nums whitespace-nowrap ${c.trend !== null && c.trend !== undefined ? (c.trend > 0 ? 'text-red-500' : (c.trend < 0 ? 'text-green-500' : 'text-gray-400')) : 'text-gray-400'}`}>{formatTrendYi(c.trend)}</td>
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          {/* 量价关系解读（AI 生成） */}
+          <div className="col-span-1 md:col-span-7 text-xs leading-relaxed">
+            <div className="space-y-1.5">
+              <p className="font-semibold text-gray-700">【量价关系解读】</p>
+              {amountAnalysis?.summary?.relation_text && (
+                <p className="text-gray-600">{amountAnalysis.summary.relation_text}</p>
+              )}
+            </div>
           </div>
         </div>
       </div>

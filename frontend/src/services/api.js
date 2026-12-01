@@ -132,6 +132,9 @@ export const getBroadcastSearch = (params) => api.get('/market/broadcast-search'
 // 看板大屏 - 大盘速览
 export const getDashboardOverview = (params) => api.get('/market/dashboard-overview', { params })
 
+// 看板大屏 - 成交分析（每小时累计成交额 + 量价总结）
+export const getAmountAnalysis = (params) => api.get('/market/amount-analysis', { params })
+
 // 游资打板
 export const getHotMoneyBoard = (params) => api.get('/market/hotmoney-board', { params })
 export const getHotMoneyDetail = (params) => api.get('/market/hotmoney-detail', { params })
