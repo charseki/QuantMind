@@ -1808,6 +1808,32 @@ func (h *Handler) getTsMoneyflowConcept(c *gin.Context, tradeDate string, refres
 		}
 	}
 
+	// Tushare 无 moneyflow_cnt_ths 权限时，用 AkShare（同花顺）当日快照兜底。
+	if count == 0 {
+		if akItems, akDate, ok := fetchAkShareConceptFundFlow(); ok && akDate == tradeDate {
+			total := len(akItems)
+			start := (page - 1) * pageSize
+			if start > total {
+				start = total
+			}
+			end := start + pageSize
+			if end > total {
+				end = total
+			}
+			response.Success(c, gin.H{
+				"trade_date":  formatTradeDateForDisplay(tradeDate),
+				"category":    "concept",
+				"items":       akItems[start:end],
+				"total":       total,
+				"page":        page,
+				"page_size":   pageSize,
+				"total_pages": (total + pageSize - 1) / pageSize,
+				"source":      "akshare",
+			})
+			return
+		}
+	}
+
 	var items []TsMoneyflowInd
 	repository.DB.Where("trade_date = ?", tradeDate).
 		Order("net_amount DESC").
@@ -1836,6 +1862,36 @@ func (h *Handler) getTsMoneyflowConcept(c *gin.Context, tradeDate string, refres
 		"page_size":   pageSize,
 		"total_pages": (int(count) + pageSize - 1) / pageSize,
 	})
+}
+
+// fetchAkShareConceptFundFlow 用 AkShare（同花顺）兜底概念板块资金流。
+// Tushare 当前账号没有 moneyflow_cnt_ths 权限（40203），且该源只有当日快照。
+func fetchAkShareConceptFundFlow() (items []gin.H, tradeDate string, ok bool) {
+	data, err := fetchAkShareJSON("/fund_flow_concept")
+	if err != nil {
+		log.Printf("[TsMoneyflowInd] akshare fallback error: %v", err)
+		return nil, "", false
+	}
+	tradeDate, _ = data["trade_date"].(string)
+	raw, _ := data["items"].([]interface{})
+	for _, x := range raw {
+		m, isMap := x.(map[string]interface{})
+		if !isMap {
+			continue
+		}
+		items = append(items, gin.H{
+			"code":           "",
+			"name":           m["name"],
+			"lead_stock":     m["lead_stock"],
+			"pct_change":     m["pct_change"],
+			"company_num":    m["company_num"],
+			"net_buy_amount": m["net_buy_amount"],
+			"net_amount":     m["net_amount"],
+			"inflow":         m["inflow"],
+			"outflow":        m["outflow"],
+		})
+	}
+	return items, tradeDate, len(items) > 0
 }
 
 func fetchAndSaveMoneyflow(tradeDate string) bool {

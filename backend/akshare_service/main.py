@@ -815,6 +815,50 @@ def fetch_fund_flow_120d(code):
     return result
 
 
+def fetch_fund_flow_concept_ths():
+    """概念板块资金流 - 同花顺（Tushare 账号无 moneyflow_cnt_ths 权限时的替代源）"""
+    cache_key = "fund_flow_concept_ths"
+    cached = cache_get(cache_key, 'fund_flow')
+    if cached:
+        return cached
+
+    def _num(v):
+        try:
+            if pd.isna(v):
+                return 0.0
+            return float(v)
+        except Exception:
+            return 0.0
+
+    result = {"trade_date": datetime.now().strftime("%Y%m%d"), "items": [], "total": 0}
+    try:
+        df = ak.stock_fund_flow_concept_ths()
+        items = []
+        for _, r in df.iterrows():
+            net = _num(r['净额']) * 10000  # 亿元 -> 万元
+            items.append({
+                "name": str(r['行业']),
+                "pct_change": round(_num(r['行业-涨跌幅']), 2),
+                "net_amount": round(net, 2),
+                "net_buy_amount": round(net, 2),
+                "inflow": round(_num(r['流入资金']) * 10000, 2),
+                "outflow": round(_num(r['流出资金']) * 10000, 2),
+                "company_num": int(_num(r['公司家数'])),
+                "lead_stock": str(r['领涨股']),
+                "lead_pct": round(_num(r['领涨股-涨跌幅']), 2),
+                "index_value": round(_num(r['行业指数']), 2),
+            })
+        items.sort(key=lambda x: x["net_amount"], reverse=True)
+        result["items"] = items
+        result["total"] = len(items)
+    except Exception as e:
+        print(f"[DataService] concept fund flow error: {e}")
+
+    if result["items"]:
+        cache_set(cache_key, result)
+    return result
+
+
 def fetch_dragon_tiger_stock(code):
     """龙虎榜席位 - 东财 datacenter（上榜记录 + 买卖席位TOP5 + 机构动向）"""
     cache_key = f"dragon_tiger_{code}"
@@ -1945,6 +1989,10 @@ class DataServiceHandler(BaseHTTPRequestHandler):
                     return
                 data = fetch_fund_flow_120d(code)
                 self.send_json({"code": 0, "data": data, "source": "eastmoney_push2his"})
+
+            elif path == '/fund_flow_concept':
+                data = fetch_fund_flow_concept_ths()
+                self.send_json({"code": 0, "data": data, "count": len(data.get("items", [])), "source": "akshare_ths"})
 
             elif path == '/dragon_tiger':
                 code = params.get('code', [''])[0]
