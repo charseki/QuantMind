@@ -89,7 +89,7 @@ import random
 import traceback
 import threading
 from datetime import datetime, timedelta
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import urllib.request
 import sys
@@ -857,6 +857,196 @@ def fetch_fund_flow_concept_ths():
     if result["items"]:
         cache_set(cache_key, result)
     return result
+
+
+# ===================== 板块排行 (同花顺 行业/概念) =====================
+
+def _numf(v, default=0.0):
+    try:
+        if v is None:
+            return default
+        if isinstance(v, str):
+            v = v.replace("%", "").replace(",", "").strip()
+        f = float(v)
+        if pd.isna(f):
+            return default
+        return f
+    except Exception:
+        return default
+
+
+def _norm_board_name(name: str) -> str:
+    """去掉 Ⅱ/Ⅲ 等层级后缀，便于与同花顺行业名对齐"""
+    s = str(name or "").strip()
+    for suffix in ("Ⅲ", "Ⅱ", "Ⅰ", "III", "II"):
+        s = s.replace(suffix, "")
+    return s.strip()
+
+
+def fetch_board_lists():
+    """同花顺 行业+概念 板块列表（名称/代码），1 天缓存"""
+    key = "board_lists"
+    cached = cache_get(key, "f10")
+    if cached:
+        return cached
+    items = []
+    if AKSHARE_AVAILABLE:
+        for fn, cat in (("stock_board_industry_name_ths", "industry"),
+                        ("stock_board_concept_name_ths", "concept")):
+            try:
+                df = getattr(ak, fn)()
+                for _, r in df.iterrows():
+                    name = str(r["name"]).strip()
+                    if not name:
+                        continue
+                    items.append({
+                        "name": name,
+                        "code": str(r["code"]).strip(),
+                        "category": cat,
+                    })
+            except Exception as e:
+                print(f"[DataService] board list {cat} error: {e}")
+    if items:
+        cache_set(key, items)
+    return items
+
+
+def fetch_board_fund_flow():
+    """同花顺 行业+概念 板块实时资金流（涨跌幅/净额/领涨股），60 秒缓存
+
+    净额单位：亿元
+    """
+    key = "board_ff"
+    cached = cache_get(key, "fund_flow")
+    if cached:
+        return cached
+
+    result = {
+        "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "industry": [],
+        "concept": [],
+    }
+    if AKSHARE_AVAILABLE:
+        for fn, field in (("stock_fund_flow_industry_ths", "industry"),
+                          ("stock_fund_flow_concept_ths", "concept")):
+            try:
+                df = getattr(ak, fn)()
+                if df is None or len(df) == 0:
+                    continue
+                rows = []
+                for _, r in df.iterrows():
+                    name = str(r.get("行业", "")).strip()
+                    if not name:
+                        continue
+                    rows.append({
+                        "name": name,
+                        "pct": round(_numf(r.get("行业-涨跌幅")), 2),
+                        "net_amount": round(_numf(r.get("净额")), 2),
+                        "index_value": round(_numf(r.get("行业指数")), 2),
+                        "companies": int(_numf(r.get("公司家数"))),
+                        "lead_stock": str(r.get("领涨股", "")).strip(),
+                        "lead_pct": round(_numf(r.get("领涨股-涨跌幅")), 2),
+                    })
+                result[field] = rows
+            except Exception as e:
+                print(f"[DataService] board fund flow {field} error: {e}")
+
+    if result["industry"] or result["concept"]:
+        cache_set(key, result)
+    return result
+
+
+def fetch_board_index_hist(code, category, start_date, end_date):
+    """同花顺板块指数历史（日线）：[{date, open, high, low, close, amount}]
+
+    start_date/end_date: YYYYMMDD
+    """
+    code = str(code or "").strip()
+    category = "concept" if category == "concept" else "industry"
+    key = f"board_hist_{category}_{code}_{start_date}_{end_date}"
+    cached = cache_get(key, "f10")
+    if cached:
+        return cached
+
+    rows = []
+    name = ""
+    for b in fetch_board_lists():
+        if b["category"] == category and b["code"] == code:
+            name = b["name"]
+            break
+    if name and AKSHARE_AVAILABLE:
+        try:
+            fn = ak.stock_board_industry_index_ths if category == "industry" else ak.stock_board_concept_index_ths
+            df = fn(symbol=name, start_date=start_date, end_date=end_date)
+            for _, r in df.iterrows():
+                d = str(r.get("日期", ""))[:10]
+                if not d:
+                    continue
+                rows.append({
+                    "date": d,
+                    "open": round(_numf(r.get("开盘价")), 4),
+                    "high": round(_numf(r.get("最高价")), 4),
+                    "low": round(_numf(r.get("最低价")), 4),
+                    "close": round(_numf(r.get("收盘价")), 4),
+                    "amount": round(_numf(r.get("成交额")), 2),
+                })
+        except Exception as e:
+            print(f"[DataService] board index hist {category}/{code}({name}) error: {e}")
+
+    if rows:
+        cache_set(key, rows)
+    return rows
+
+
+def fetch_stock_concepts(code: str):
+    """个股所属概念（同花顺 F10 概念题材页），用于板块涨停家数归集
+
+    返回概念名称列表（与 stock_board_concept_name_ths 命名一致）
+    """
+    code = str(code or "").strip()
+    if not code:
+        return []
+    key = f"stock_concepts_{code}"
+    cached = cache_get(key, "f10")
+    if cached is not None:
+        return cached
+
+    names = []
+    if not AKSHARE_AVAILABLE:
+        return names
+    try:
+        import py_mini_racer
+        import requests as _requests
+        from bs4 import BeautifulSoup
+        from akshare.datasets import get_ths_js
+        js_code = py_mini_racer.MiniRacer()
+        with open(get_ths_js("ths.js"), encoding="utf-8") as f:
+            js_code.eval(f.read())
+        v_code = js_code.call("v")
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/89.0.4389.90 Safari/537.36",
+            "Cookie": f"v={v_code}",
+        }
+        url = f"http://basic.10jqka.com.cn/{code}/concept.html"
+        r = _requests.get(url, headers=headers, timeout=15)
+        html = r.content.decode("gbk", errors="ignore")
+        soup = BeautifulSoup(html, features="lxml")
+        for tr in soup.find_all("tr"):
+            tds = tr.find_all("td")
+            if len(tds) >= 2:
+                name = tds[1].get_text(strip=True)
+                if name and name not in ("概念名称", "概念解析") and len(name) <= 20:
+                    names.append(name)
+        # 去重保序
+        seen = set()
+        names = [n for n in names if not (n in seen or seen.add(n))]
+    except Exception as e:
+        print(f"[DataService] stock concepts {code} error: {e}")
+
+    if names:
+        cache_set(key, names)
+    return names
 
 
 def fetch_dragon_tiger_stock(code):
@@ -2143,6 +2333,37 @@ class DataServiceHandler(BaseHTTPRequestHandler):
                 data = fetch_industry_heat()
                 self.send_json({"code": 0, "data": {"sectors": data, "count": len(data)}})
 
+            # ===== 板块排行 (同花顺 行业/概念) =====
+            elif path == '/board_lists':
+                data = fetch_board_lists()
+                self.send_json({"code": 0, "data": {"items": data, "count": len(data)}})
+
+            elif path == '/board_fund_flow':
+                data = fetch_board_fund_flow()
+                self.send_json({"code": 0, "data": data})
+
+            elif path == '/board_index_hist':
+                code = params.get('code', [''])[0]
+                category = params.get('category', ['industry'])[0]
+                start = params.get('start', [''])[0]
+                end = params.get('end', [''])[0] or datetime.now().strftime('%Y%m%d')
+                if not code or not start:
+                    self.send_json({"code": -1, "error": "missing code/start"}, 400)
+                    return
+                data = fetch_board_index_hist(code, category, start, end)
+                self.send_json({"code": 0, "data": {
+                    "code": code, "category": category,
+                    "items": data, "count": len(data),
+                }})
+
+            elif path == '/stock_concepts':
+                code = params.get('code', [''])[0]
+                if not code:
+                    self.send_json({"code": -1, "error": "missing code"}, 400)
+                    return
+                data = fetch_stock_concepts(code)
+                self.send_json({"code": 0, "data": {"code": code, "concepts": data, "count": len(data)}})
+
             elif path == '/market_overview':
                 data = fetch_market_overview(date_str)
                 self.send_json({"code": 0, "data": data})
@@ -2187,7 +2408,7 @@ class DataServiceHandler(BaseHTTPRequestHandler):
 
 def main():
     port = int(os.environ.get('AKSHARE_PORT', os.environ.get('DATA_SERVICE_PORT', '9090')))
-    server = HTTPServer(('0.0.0.0', port), DataServiceHandler)
+    server = ThreadingHTTPServer(('0.0.0.0', port), DataServiceHandler)
     print(f"╔══════════════════════════════════════════════════════════════╗")
     print(f"║  QuantMind Data Service v{VERSION}                              ║")
     print(f"║  七层架构 · 27+ 端点 · 13 数据源 · 东财防封 em_get()       ║")

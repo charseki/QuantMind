@@ -91,6 +91,8 @@ services:
       dockerfile: Dockerfile
       network: host
     container_name: quantmind-akshare
+    environment:
+      TZ: Asia/Shanghai
     ports:
       - "127.0.0.1:9091:9090"
     networks:

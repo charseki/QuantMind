@@ -356,3 +356,21 @@ type AIStockPickBatch struct {
 	ErrorMsg       string    `gorm:"type:text" json:"error_msg"`
 	CreatedAt      time.Time `json:"created_at"`
 }
+
+// BoardRankDaily - 板块排行每日快照（行业二级/一级 + 概念）
+// 收盘后数据固定，历史日期直接读库；盘中实时数据不入库，仅收盘后落库
+type BoardRankDaily struct {
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	TradeDate  string    `gorm:"size:8;uniqueIndex:idx_board_rank_daily" json:"trade_date"` // YYYYMMDD
+	BoardCode  string    `gorm:"size:32;uniqueIndex:idx_board_rank_daily" json:"board_code"`
+	BoardName  string    `gorm:"size:100" json:"board_name"`
+	Category   string    `gorm:"size:20;index" json:"category"` // industry / concept
+	Level      int       `json:"level"`                         // 1=一级行业 2=二级行业 0=概念
+	ParentCode string    `gorm:"size:32" json:"parent_code"`
+	ParentName string    `gorm:"size:100" json:"parent_name"`
+	PctChg     float64   `json:"pct_chg"`    // 当日涨跌幅 %
+	NetAmount  *float64  `json:"net_amount"` // 主力净流入（亿元），历史日期可能为空
+	LimitUp    int       `json:"limit_up"`   // 涨停家数
+	LimitDown  int       `json:"limit_down"` // 跌停家数
+	UpdatedAt  time.Time `json:"updated_at"`
+}

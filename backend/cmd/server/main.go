@@ -31,6 +31,7 @@ func main() {
 	// Migrate Tushare dashboard models (龙虎榜/涨跌停/连板/竞价/资金流向)
 	handler.AutoMigrateDashboardModels(repository.DB)
 	handler.AutoMigrateDecisionModels(repository.DB)
+	handler.AutoMigrateBoardRankModels(repository.DB)
 
 	// Migrate Tushare broadcast models (股市播报/财务数据)
 	handler.AutoMigrateBroadcastModels(repository.DB)
@@ -55,6 +56,9 @@ func main() {
 
 	// Backfill recent dragon tiger data on startup (past 5 trading days)
 	go handler.BackfillHotMoneyData(5)
+
+	// 板块排行：涨速采样 + 收盘快照 + 历史补齐
+	handler.StartBoardRankWorker()
 
 	// Start AkShare Python microservice as fallback data source
 	go startAkShareService()
@@ -126,6 +130,9 @@ func main() {
 		// 看板大屏 - 大盘速览+涨跌分布+情绪温度
 		auth.GET("/market/dashboard-overview", h.GetDashboardOverview) // 大盘速览(指数/涨跌分布/情绪)
 		auth.GET("/market/amount-analysis", h.GetAmountAnalysis)      // 成交分析(每小时累计成交额+量价总结)
+
+		// 板块排行(同花顺行业/概念 涨幅/主力净流入/涨跌停数/涨速)
+		auth.GET("/market/board-rank", h.GetBoardRank)
 
 		// 股市播报 & 财务播报
 		auth.GET("/market/broadcast", h.GetBroadcastMarket)           // 股市播报(ST/港通/盘前/公司)

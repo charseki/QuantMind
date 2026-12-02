@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { getDashboard, getConceptHeat, getSectorFundFlow, getSectorHeat, getTsLimitStats, getTsLimitStep, getTsMoneyflow, getTsRealTimeStats, getDashboardOverview, getAmountAnalysis } from '../services/api'
-import { BarChart3, TrendingUp, TrendingDown, Activity, Flame, Crown, AlertTriangle, DollarSign, Users, Zap, ArrowUp, ArrowDown, RefreshCw, Lightbulb, Eye, ChevronLeft, ChevronRight, Maximize, Minimize, Calendar } from 'lucide-react'
+import { getDashboard, getConceptHeat, getSectorFundFlow, getSectorHeat, getTsLimitStats, getTsLimitStep, getTsMoneyflow, getTsRealTimeStats, getDashboardOverview, getAmountAnalysis, getBoardRank } from '../services/api'
+import { BarChart3, TrendingUp, TrendingDown, Activity, Flame, Crown, AlertTriangle, DollarSign, Users, Zap, ArrowUp, ArrowDown, RefreshCw, Lightbulb, Eye, ChevronLeft, ChevronRight, ChevronDown, Maximize, Minimize, Calendar } from 'lucide-react'
 import { AreaChart, Area, BarChart, Bar, LineChart, Line, ComposedChart, Cell, ReferenceLine, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
 
 // ==================== Modern Calendar Picker for Dashboard ====================
@@ -193,6 +193,17 @@ export default function DashboardPage() {
   const [moneyflowPage, setMoneyflowPage] = useState(1)
   const [moneyflowTab, setMoneyflowTab] = useState('stock')
 
+  // 板块排行
+  const [boardRankTab, setBoardRankTab] = useState('all')
+  const [boardRankRule, setBoardRankRule] = useState('pct')
+  const [boardRankPeriod, setBoardRankPeriod] = useState(1)
+  const [boardRankLevel, setBoardRankLevel] = useState('all')
+  const [boardRankDir, setBoardRankDir] = useState('desc')
+  const [boardRankData, setBoardRankData] = useState(null)
+  const [boardRankLoading, setBoardRankLoading] = useState(false)
+  const [boardRankNonce, setBoardRankNonce] = useState(0)
+  const [expandedBoards, setExpandedBoards] = useState({})
+
   // Fullscreen
   const [isFullscreen, setIsFullscreen] = useState(false)
   const dashboardRef = useRef(null)
@@ -224,6 +235,28 @@ export default function DashboardPage() {
   }, [])
 
   useEffect(() => { loadData() }, [date])
+
+  // 板块排行：条件变化即重新拉取（当日走实时，历史日期读库）
+  useEffect(() => {
+    let cancelled = false
+    const run = async () => {
+      setBoardRankLoading(true)
+      try {
+        const r = await getBoardRank({
+          tab: boardRankTab, rule: boardRankRule, period: boardRankPeriod,
+          level: boardRankLevel, dir: boardRankDir,
+          date: date.replace(/-/g, ''), limit: 20,
+          refresh: boardRankNonce > 0 ? 'true' : undefined,
+        })
+        if (!cancelled && r?.code === 0) setBoardRankData(r.data)
+      } catch (e) {
+        if (!cancelled) console.error(e)
+      }
+      if (!cancelled) setBoardRankLoading(false)
+    }
+    run()
+    return () => { cancelled = true }
+  }, [date, boardRankTab, boardRankRule, boardRankPeriod, boardRankLevel, boardRankDir, boardRankNonce])
 
   // Convert date to YYYYMMDD for tushare APIs
   const tsDate = date.replace(/-/g, '')
@@ -395,6 +428,61 @@ export default function DashboardPage() {
     const abs = Math.abs(v)
     if (abs >= 10000) return (v / 10000).toFixed(2) + '亿'
     return v.toFixed(0) + '万'
+  }
+
+  // 板块排行：展开/收起一级行业
+  const toggleBoardExpand = (code) => {
+    setExpandedBoards(prev => ({ ...prev, [code]: !prev[code] }))
+  }
+
+  // 统一日期展示：20261202 / 2026-12-02 → 2026-12-02
+  const fmtDate = (v) => {
+    if (!v) return ''
+    const s = String(v).replace(/-/g, '')
+    return /^\d{8}$/.test(s) ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6)}` : String(v)
+  }
+
+  // 板块排行数值单元格（当日/3日/5日/20日/净流入/涨停跌停）
+  const rankCells = (b, prefix = '') => (
+    <>
+      {[b.pct_1, b.pct_3, b.pct_5, b.pct_20].map((v, j) => (
+        <td key={`${prefix}pct-${j}`} className={`p-2 text-right font-medium ${v == null ? 'text-gray-300' : (v >= 0 ? 'stock-up' : 'stock-down')}`}>
+          {v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`}
+        </td>
+      ))}
+      <td className={`p-2 text-right font-medium ${b.net_amount == null ? 'text-gray-300' : (b.net_amount >= 0 ? 'stock-up' : 'stock-down')}`}>
+        {b.net_amount == null ? '—' : `${b.net_amount >= 0 ? '+' : ''}${b.net_amount.toFixed(2)}亿`}
+      </td>
+      <td className="p-2 text-right">
+        {b.limit_up == null || b.limit_up < 0 ? <span className="text-gray-300">—</span> : (
+          <span>
+            <span className="text-red-500">{b.limit_up}</span>
+            <span className="text-gray-300 mx-0.5">/</span>
+            <span className="text-green-500">{b.limit_down}</span>
+          </span>
+        )}
+      </td>
+    </>
+  )
+
+  // 板块排行表头（点击切换排序规则 / 升降序）
+  const brSortHeader = (label, rule, period) => {
+    const active = boardRankRule === rule && (rule !== 'pct' || boardRankPeriod === (period || 1))
+    return (
+      <th
+        className="p-2 cursor-pointer select-none hover:text-[#513CC8] transition whitespace-nowrap text-right"
+        onClick={() => {
+          if (active) {
+            setBoardRankDir(boardRankDir === 'desc' ? 'asc' : 'desc')
+          } else {
+            setBoardRankRule(rule)
+            if (period) setBoardRankPeriod(period)
+            setBoardRankDir('desc')
+          }
+        }}>
+        {label}{active ? (boardRankDir === 'desc' ? ' ↓' : ' ↑') : ''}
+      </th>
+    )
   }
 
   // 成交分析：亿元值格式化（>=10000 亿按万亿显示）
@@ -576,7 +664,7 @@ export default function DashboardPage() {
                 ? `数据来源：腾讯 / 新浪实时 · 行情时间 ${overview?.as_of || '--:--:--'}`
                 : `数据来源：Tushare Pro → AkShare → 东方财富 · ${loading ? '加载中...' : `最后更新 ${new Date().toLocaleTimeString('zh-CN')}`}`}
             </span>
-            {overview?.trade_date && <span className="text-[#513CC8]">交易日: {overview.trade_date}</span>}
+            {overview?.trade_date && <span className="text-[#513CC8]">交易日: {fmtDate(overview.trade_date)}</span>}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -598,73 +686,100 @@ export default function DashboardPage() {
       <div className="glass-card p-4">
         <h3 className="text-sm font-semibold mb-3 flex items-center gap-2 text-gray-800">
           <TrendingUp size={16} style={{ color: '#513CC8' }} /> 大盘速览
+          {overview?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({fmtDate(overview.trade_date)})</span>}
           <RefreshBtn onClick={() => refreshSection('overview')} />
         </h3>
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4">
-          {/* Index Cards */}
-          <div className="col-span-1 md:col-span-7 flex flex-col justify-center">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3 mb-3">
-              {(indices.length > 0 ? indices : [
-                { name: '上证指数', price: 0, change: 0, change_pct: 0 },
-                { name: '深证成指', price: 0, change: 0, change_pct: 0 },
-                { name: '创业板指', price: 0, change: 0, change_pct: 0 },
-              ]).map((idx, i) => (
-                <div key={i} className="rounded-xl p-3 border transition hover:shadow-md"
-                  style={{
-                    background: (idx.change_pct || 0) >= 0 ? 'linear-gradient(135deg, #FEF2F2, #FFFFFF)' : 'linear-gradient(135deg, #F0FDF4, #FFFFFF)',
-                    borderColor: (idx.change_pct || 0) >= 0 ? '#FECACA' : '#BBF7D0'
-                  }}>
-                  <p className="text-xs text-gray-500 mb-1">{idx.name}</p>
-                  <p className={`text-xl font-bold ${(idx.change_pct || 0) >= 0 ? 'text-red-600' : 'text-green-600'}`}>
-                    {idx.price ? idx.price.toFixed(2) : '---'}
-                  </p>
-                  <div className="flex items-center gap-2 mt-1">
-                    <span className={`text-xs font-medium ${(idx.change_pct || 0) >= 0 ? 'text-red-500' : 'text-green-500'}`}>
-                      {(idx.change || 0) >= 0 ? '+' : ''}{idx.change?.toFixed(2) || '0.00'}
-                    </span>
-                    <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${(idx.change_pct || 0) >= 0 ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600'}`}>
-                      {(idx.change_pct || 0) >= 0 ? '+' : ''}{idx.change_pct?.toFixed(2) || '0.00'}%
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-            {/* Up/Down Progress Bar */}
-            <div className="flex items-center gap-3 px-1">
-              <span className="text-xs font-bold text-red-500">涨 {overviewUpCount || tsSentiment.up_count || 0}</span>
-              <div className="flex-1 h-3 rounded-full overflow-hidden flex bg-gray-100">
-                {(() => {
-                  const up = overviewUpCount || tsSentiment.up_count || 0
-                  const down = overviewDownCount || tsSentiment.down_count || 0
-                  const total = up + down || 1
-                  return (
-                    <>
-                      <div className="h-full rounded-l-full" style={{ width: `${(up / total) * 100}%`, background: 'linear-gradient(90deg, #EF4444, #F87171)' }}></div>
-                      <div className="h-full rounded-r-full" style={{ width: `${(down / total) * 100}%`, background: 'linear-gradient(90deg, #4ADE80, #22C55E)' }}></div>
-                    </>
-                  )
-                })()}
-              </div>
-              <span className="text-xs font-bold text-green-500">跌 {overviewDownCount || tsSentiment.down_count || 0}</span>
-            </div>
-          </div>
 
-          {/* Quick Stats */}
-          <div className="col-span-1 md:col-span-5 grid grid-cols-3 gap-2">
-            {[
-              { label: '涨停', value: sentimentData.limit_up || tsSentiment.limit_up_count || 0, color: '#EF4444', suffix: '家' },
-              { label: '跌停', value: sentimentData.limit_down || tsSentiment.limit_down_count || 0, color: '#22C55E', suffix: '家' },
-              { label: '炸板率', value: (sentimentData.broken_rate || 0).toFixed(1), color: '#F59E0B', suffix: '%' },
-              { label: '最高板', value: sentimentData.highest_board || tsSentiment.highest_board || 0, color: '#513CC8', suffix: '板' },
-              { label: '封板比', value: sentimentData.seal_ratio || '---', color: '#3B82F6', suffix: '' },
-              { label: '情绪分', value: Math.round(sentimentData.score || tsSentiment.score || 0), color: getScoreColor(sentimentData.score || tsSentiment.score || 0), suffix: '分' },
-            ].map((item, i) => (
-              <div key={i} className="rounded-lg p-2.5 text-center border border-gray-100 hover:shadow-sm transition" style={{ background: `${item.color}05` }}>
-                <p className="text-[10px] text-gray-400 mb-0.5">{item.label}</p>
-                <p className="text-lg font-bold" style={{ color: item.color }}>{item.value}<span className="text-[10px] ml-0.5 font-normal text-gray-400">{item.suffix}</span></p>
+        {/* 三大指数 */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3">
+          {(indices.length > 0 ? indices : [
+            { name: '上证指数', price: 0, change: 0, change_pct: 0 },
+            { name: '深证成指', price: 0, change: 0, change_pct: 0 },
+            { name: '创业板指', price: 0, change: 0, change_pct: 0 },
+          ]).map((idx, i) => (
+            <div key={i} className="rounded-xl p-3 border transition hover:shadow-md"
+              style={{
+                background: (idx.change_pct || 0) >= 0 ? 'linear-gradient(135deg, #FEF2F2, #FFFFFF)' : 'linear-gradient(135deg, #F0FDF4, #FFFFFF)',
+                borderColor: (idx.change_pct || 0) >= 0 ? '#FECACA' : '#BBF7D0'
+              }}>
+              <p className="text-xs text-gray-500 mb-1">{idx.name}</p>
+              <p className={`text-xl font-bold ${(idx.change_pct || 0) >= 0 ? 'text-red-600' : 'text-green-600'}`}>
+                {idx.price ? idx.price.toFixed(2) : '---'}
+              </p>
+              <div className="flex items-center gap-2 mt-1">
+                <span className={`text-xs font-medium ${(idx.change_pct || 0) >= 0 ? 'text-red-500' : 'text-green-500'}`}>
+                  {(idx.change || 0) >= 0 ? '+' : ''}{idx.change?.toFixed(2) || '0.00'}
+                </span>
+                <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${(idx.change_pct || 0) >= 0 ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600'}`}>
+                  {(idx.change_pct || 0) >= 0 ? '+' : ''}{idx.change_pct?.toFixed(2) || '0.00'}%
+                </span>
               </div>
-            ))}
+            </div>
+          ))}
+        </div>
+
+        {/* 涨跌分布 */}
+        <div className="mt-4">
+          <div className="flex items-center justify-between mb-2">
+            <p className="text-xs font-medium text-gray-600 flex items-center gap-1.5">
+              <BarChart3 size={13} style={{ color: '#513CC8' }} /> 涨跌分布
+            </p>
+            {overview?.trade_date && <span className="text-[10px] text-gray-400">{fmtDate(overview.trade_date)}</span>}
           </div>
+          <div className="space-y-1.5">
+            {distribution.map((item, i) => {
+              const maxVal = Math.max(...distribution.map(d => d.value || 0), 1)
+              const widthPct = ((item.value || 0) / maxVal) * 100
+              return (
+                <div key={i} className="flex items-center gap-2">
+                  <span className="text-[10px] text-gray-500 w-16 text-right flex-shrink-0">{item.label}</span>
+                  <div className="flex-1 h-5 rounded-sm overflow-hidden bg-gray-50 relative">
+                    <div className="h-full rounded-sm transition-all duration-500" style={{ width: `${widthPct}%`, background: item.color || '#D1D5DB' }}></div>
+                  </div>
+                  <span className="text-xs font-bold text-gray-700 w-12 text-right tabular-nums">{item.value || 0}</span>
+                </div>
+              )
+            })}
+          </div>
+          {distribution.length === 0 && (
+            <div className="text-center py-8 text-gray-400 text-xs">暂无涨跌分布数据</div>
+          )}
+
+          {/* 涨 / 跌 */}
+          <div className="flex items-center gap-3 px-1 mt-3">
+            <span className="text-xs font-bold text-red-500 whitespace-nowrap">涨 {overviewUpCount || tsSentiment.up_count || 0}</span>
+            <div className="flex-1 h-3 rounded-full overflow-hidden flex bg-gray-100">
+              {(() => {
+                const up = overviewUpCount || tsSentiment.up_count || 0
+                const down = overviewDownCount || tsSentiment.down_count || 0
+                const total = up + down || 1
+                return (
+                  <>
+                    <div className="h-full rounded-l-full" style={{ width: `${(up / total) * 100}%`, background: 'linear-gradient(90deg, #EF4444, #F87171)' }}></div>
+                    <div className="h-full rounded-r-full" style={{ width: `${(down / total) * 100}%`, background: 'linear-gradient(90deg, #4ADE80, #22C55E)' }}></div>
+                  </>
+                )
+              })()}
+            </div>
+            <span className="text-xs font-bold text-green-500 whitespace-nowrap">跌 {overviewDownCount || tsSentiment.down_count || 0}</span>
+          </div>
+        </div>
+
+        {/* 情绪指标 */}
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 mt-3">
+          {[
+            { label: '涨停', value: sentimentData.limit_up || tsSentiment.limit_up_count || 0, color: '#EF4444', suffix: '家' },
+            { label: '跌停', value: sentimentData.limit_down || tsSentiment.limit_down_count || 0, color: '#22C55E', suffix: '家' },
+            { label: '炸板率', value: (sentimentData.broken_rate || 0).toFixed(1), color: '#F59E0B', suffix: '%' },
+            { label: '最高板', value: sentimentData.highest_board || tsSentiment.highest_board || 0, color: '#513CC8', suffix: '板' },
+            { label: '封板比', value: sentimentData.seal_ratio || '---', color: '#3B82F6', suffix: '' },
+            { label: '情绪分', value: Math.round(sentimentData.score || tsSentiment.score || 0), color: getScoreColor(sentimentData.score || tsSentiment.score || 0), suffix: '分' },
+          ].map((item, i) => (
+            <div key={i} className="rounded-lg p-2.5 text-center border border-gray-100 hover:shadow-sm transition" style={{ background: `${item.color}05` }}>
+              <p className="text-[10px] text-gray-400 mb-0.5">{item.label}</p>
+              <p className="text-lg font-bold" style={{ color: item.color }}>{item.value}<span className="text-[10px] ml-0.5 font-normal text-gray-400">{item.suffix}</span></p>
+            </div>
+          ))}
         </div>
       </div>
 
@@ -672,7 +787,7 @@ export default function DashboardPage() {
       <div className="glass-card p-4">
         <h3 className="text-sm font-semibold mb-3 flex items-center gap-2 text-gray-800">
           <Activity size={16} style={{ color: '#513CC8' }} /> 成交分析
-          {amountAnalysis?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({amountAnalysis.trade_date})</span>}
+          {amountAnalysis?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({fmtDate(amountAnalysis.trade_date)})</span>}
           <RefreshBtn onClick={() => refreshSection('amount')} />
         </h3>
         {/* 头部指标：总成交额 / 较前一日增减 */}
@@ -815,54 +930,13 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* ==================== Row 2: 涨跌分布 + 情绪温度计 + 连板天梯 ==================== */}
+      {/* ==================== Row 2: 情绪温度计 + 连板天梯 ==================== */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-        {/* 涨跌分布 */}
-        <div className="col-span-1 md:col-span-4 glass-card p-3 md:p-4">
-          <h3 className="text-sm font-semibold mb-3 flex items-center gap-2 text-gray-800">
-            <BarChart3 size={16} style={{ color: '#513CC8' }} /> 涨跌分布
-            {overview?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({overview.trade_date})</span>}
-          </h3>
-          <div className="space-y-1.5">
-            {distribution.map((item, i) => {
-              const maxVal = Math.max(...distribution.map(d => d.value || 0), 1)
-              const widthPct = ((item.value || 0) / maxVal) * 100
-              return (
-                <div key={i} className="flex items-center gap-2">
-                  <span className="text-[10px] text-gray-500 w-14 text-right flex-shrink-0">{item.label}</span>
-                  <div className="flex-1 h-5 rounded-sm overflow-hidden bg-gray-50 relative">
-                    <div className="h-full rounded-sm transition-all duration-500" style={{ width: `${widthPct}%`, background: item.color || '#D1D5DB' }}></div>
-                  </div>
-                  <span className="text-xs font-bold text-gray-700 w-10 text-right">{item.value || 0}</span>
-                </div>
-              )
-            })}
-          </div>
-          {distribution.length === 0 && (
-            <div className="text-center py-8 text-gray-400 text-xs">暂无涨跌分布数据</div>
-          )}
-          {/* Summary */}
-          <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-gray-100">
-            <div className="text-center">
-              <p className="text-[10px] text-gray-400">涨停</p>
-              <p className="text-sm font-bold text-red-500">{sentimentData.limit_up || distribution[0]?.value || 0}</p>
-            </div>
-            <div className="text-center">
-              <p className="text-[10px] text-gray-400">跌停</p>
-              <p className="text-sm font-bold text-green-500">{sentimentData.limit_down || distribution[distribution.length - 1]?.value || 0}</p>
-            </div>
-            <div className="text-center">
-              <p className="text-[10px] text-gray-400">炸板率</p>
-              <p className="text-sm font-bold text-yellow-500">{(sentimentData.broken_rate || 0).toFixed(1)}%</p>
-            </div>
-          </div>
-        </div>
-
         {/* 情绪温度计 */}
-        <div className="col-span-1 md:col-span-4 glass-card p-3 md:p-4">
+        <div className="col-span-1 md:col-span-6 glass-card p-3 md:p-4">
           <h3 className="text-sm font-semibold mb-2 flex items-center gap-2 text-gray-800">
             <Activity size={16} style={{ color: '#F59E0B' }} /> 情绪温度计
-            {overview?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({overview.trade_date})</span>}
+            {overview?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({fmtDate(overview.trade_date)})</span>}
           </h3>
           <SentimentGauge 
             score={sentimentData.score || tsSentiment.score || 0} 
@@ -915,11 +989,11 @@ export default function DashboardPage() {
         </div>
 
         {/* 连板天梯 */}
-        <div className="col-span-1 md:col-span-4 glass-card p-3 md:p-4">
+        <div className="col-span-1 md:col-span-6 glass-card p-3 md:p-4">
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-sm font-semibold flex items-center gap-2 text-gray-800">
               <Crown size={16} className="text-red-500" /> 连板天梯
-              {(overview?.trade_date || tsLimitStep?.trade_date) && <span className="text-[10px] text-gray-400 font-normal ml-1">({overview?.trade_date || tsLimitStep?.trade_date})</span>}
+              {(overview?.trade_date || tsLimitStep?.trade_date) && <span className="text-[10px] text-gray-400 font-normal ml-1">({fmtDate(overview?.trade_date || tsLimitStep?.trade_date)})</span>}
             </h3>
             <RefreshBtn onClick={() => refreshSection('step')} />
           </div>
@@ -1047,7 +1121,7 @@ export default function DashboardPage() {
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-sm font-semibold flex items-center gap-2 text-gray-800">
               <Eye size={16} style={{ color: '#EF4444' }} /> 当日涨跌停个股
-              {(overviewLimitStocks.trade_date || tsLimitData?.trade_date) && <span className="text-[10px] text-gray-400 font-normal ml-1">({overviewLimitStocks.trade_date || tsLimitData?.trade_date})</span>}
+              {(overviewLimitStocks.trade_date || tsLimitData?.trade_date) && <span className="text-[10px] text-gray-400 font-normal ml-1">({fmtDate(overviewLimitStocks.trade_date || tsLimitData?.trade_date)})</span>}
             </h3>
             <div className="flex gap-1 items-center">
               <RefreshBtn onClick={() => refreshSection('limit')} />
@@ -1143,7 +1217,7 @@ export default function DashboardPage() {
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-sm font-semibold flex items-center gap-2 text-gray-800">
               <DollarSign size={16} style={{ color: '#3B82F6' }} /> 资金流向
-              {tsMoneyflow?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({tsMoneyflow.trade_date})</span>}
+              {tsMoneyflow?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({fmtDate(tsMoneyflow.trade_date)})</span>}
             </h3>
             <div className="flex gap-1 items-center">
               <RefreshBtn onClick={() => refreshSection('moneyflow')} />
@@ -1220,10 +1294,143 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {/* ==================== 板块排行 ==================== */}
+      <div className="glass-card p-3 md:p-4">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-sm font-semibold flex items-center gap-2 text-gray-800">
+            <BarChart3 size={16} style={{ color: '#513CC8' }} /> 板块排行
+            {boardRankData?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({fmtDate(boardRankData.trade_date)})</span>}
+            {boardRankData?.data_mode && (
+              <span className={`text-[10px] px-1.5 py-0.5 rounded font-normal ${boardRankData.data_mode === 'realtime' ? 'bg-red-50 text-red-500' : 'bg-gray-100 text-gray-500'}`}>
+                {boardRankData.data_mode === 'realtime'
+                  ? `实时${boardRankData.as_of ? ' · ' + boardRankData.as_of.slice(5, 16) : ''}`
+                  : '收盘'}
+              </span>
+            )}
+          </h3>
+          <RefreshBtn onClick={() => setBoardRankNonce(n => n + 1)} />
+        </div>
+
+        {/* 全部 / 行业 / 概念 */}
+        <div className="flex items-center gap-5 border-b border-gray-100 mb-2">
+          {[['all', '全部'], ['industry', '行业'], ['concept', '概念']].map(([k, label]) => (
+            <button key={k} onClick={() => setBoardRankTab(k)}
+              className={`pb-1.5 text-sm transition border-b-2 -mb-px ${boardRankTab === k ? 'text-[#513CC8] font-semibold border-[#513CC8]' : 'text-gray-500 border-transparent hover:text-[#513CC8]'}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* 规则 / 时间 / 所属行业 */}
+        <div className="space-y-1.5 mb-2 text-[11px]">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-gray-400 w-14 shrink-0">规则</span>
+            {[['pct', '涨幅'], ['net', '主力净流入'], ['limit', '涨跌停数']].map(([k, label]) => {
+              const active = boardRankRule === k
+              return (
+                <button key={k}
+                  onClick={() => {
+                    if (active) setBoardRankDir(boardRankDir === 'desc' ? 'asc' : 'desc')
+                    else { setBoardRankRule(k); setBoardRankDir('desc') }
+                  }}
+                  className={`px-2 py-0.5 rounded-md flex items-center gap-0.5 transition ${active ? 'text-[#513CC8] bg-[#F0EDFA] border border-[#DDD6FE]' : 'text-gray-500 bg-gray-50 border border-gray-200 hover:text-[#513CC8]'}`}>
+                  {label}
+                  {active && (boardRankDir === 'desc' ? <ArrowDown size={10} /> : <ArrowUp size={10} />)}
+                </button>
+              )
+            })}
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-gray-400 w-14 shrink-0">时间</span>
+            {[[1, '当日'], [3, '3日'], [5, '5日'], [20, '20日']].map(([k, label]) => (
+              <button key={k} onClick={() => { setBoardRankRule('pct'); setBoardRankPeriod(k) }}
+                className={`px-2 py-0.5 rounded-md transition ${boardRankRule === 'pct' && boardRankPeriod === k ? 'text-[#513CC8] bg-[#F0EDFA] border border-[#DDD6FE]' : 'text-gray-500 bg-gray-50 border border-gray-200 hover:text-[#513CC8]'}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-gray-400 w-14 shrink-0">所属行业</span>
+            {[['all', '全部'], ['l1', '一级行业'], ['l2', '二级行业']].map(([k, label]) => (
+              <button key={k} onClick={() => setBoardRankLevel(k)}
+                className={`px-2 py-0.5 rounded-md transition ${boardRankLevel === k ? 'text-[#513CC8] bg-[#F0EDFA] border border-[#DDD6FE]' : 'text-gray-500 bg-gray-50 border border-gray-200 hover:text-[#513CC8]'}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className={`overflow-x-auto max-h-[520px] overflow-y-auto transition-opacity ${boardRankLoading ? 'opacity-60' : ''}`}>
+          <table className="w-full text-xs">
+            <thead className="sticky top-0 bg-white">
+              <tr className="text-gray-400 border-b border-gray-100">
+                <th className="text-left p-2">板块</th>
+                {brSortHeader('当日', 'pct', 1)}
+                {brSortHeader('3日', 'pct', 3)}
+                {brSortHeader('5日', 'pct', 5)}
+                {brSortHeader('20日', 'pct', 20)}
+                {brSortHeader('主力净流入', 'net')}
+                {brSortHeader('涨停/跌停', 'limit')}
+              </tr>
+            </thead>
+            <tbody>
+              {(boardRankData?.items || []).map((b, i) => {
+                const hasChildren = b.level === 1 && Array.isArray(b.children) && b.children.length > 0
+                const expanded = hasChildren && !!expandedBoards[b.code]
+                const rows = []
+                rows.push(
+                  <tr key={`${b.code}-${i}`} className="border-b border-gray-50 hover:bg-gray-50 transition">
+                    <td className="p-2">
+                      {hasChildren ? (
+                        <button type="button" onClick={() => toggleBoardExpand(b.code)}
+                          className="flex items-center gap-1 text-left group">
+                          {expanded
+                            ? <ChevronDown size={12} className="text-gray-400 group-hover:text-[#513CC8] flex-shrink-0" />
+                            : <ChevronRight size={12} className="text-gray-400 group-hover:text-[#513CC8] flex-shrink-0" />}
+                          <span className="text-gray-800 font-medium group-hover:text-[#513CC8]">{b.name}</span>
+                          {b.code && <span className="text-gray-400 text-[10px]">{b.code}</span>}
+                          <span className="ml-1 px-1 rounded text-[9px] bg-purple-50 text-purple-500 border border-purple-100">一级</span>
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1">
+                          <span className="text-gray-800 font-medium">{b.name}</span>
+                          {b.code && <span className="text-gray-400 text-[10px]">{b.code}</span>}
+                          {b.level === 1 && <span className="ml-1 px-1 rounded text-[9px] bg-purple-50 text-purple-500 border border-purple-100">一级</span>}
+                        </div>
+                      )}
+                    </td>
+                    {rankCells(b)}
+                  </tr>
+                )
+                if (expanded) {
+                  b.children.forEach((child) => {
+                    rows.push(
+                      <tr key={`${child.code}-child`} className="border-b border-gray-50 bg-[#FAFBFC] hover:bg-gray-100/70 transition">
+                        <td className="p-2 pl-7">
+                          <div className="flex items-center gap-1">
+                            <span className="text-gray-600">{child.name}</span>
+                            {child.code && <span className="text-gray-400 text-[10px]">{child.code}</span>}
+                          </div>
+                        </td>
+                        {rankCells(child, 'c')}
+                      </tr>
+                    )
+                  })
+                }
+                return rows
+              })}
+              {(!boardRankData?.items || boardRankData.items.length === 0) && (
+                <tr><td colSpan={7} className="text-center p-6 text-gray-400">{boardRankLoading ? '加载中…' : '暂无该日板块排行数据'}</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {/* ==================== Row 4: 热力板块 + 热力概念 ==================== */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-3" style={{ alignItems: 'stretch' }}>
         <div className="col-span-1 md:col-span-6 glass-card p-3 md:p-4 flex flex-col">
-          <h3 className="text-sm font-semibold mb-3 flex items-center gap-2 text-gray-800"><Flame size={16} style={{ color: '#513CC8' }} /> 热力板块 {overview?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({overview.trade_date})</span>} <span className="text-[10px] text-gray-400 font-normal">({sectorHeatTotal || sectors.length}个)</span></h3>
+          <h3 className="text-sm font-semibold mb-3 flex items-center gap-2 text-gray-800"><Flame size={16} style={{ color: '#513CC8' }} /> 热力板块 {overview?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({fmtDate(overview.trade_date)})</span>} <span className="text-[10px] text-gray-400 font-normal">({sectorHeatTotal || sectors.length}个)</span></h3>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-1.5 flex-1">
             {sectors.slice((sectorHeatPage - 1) * 16, sectorHeatPage * 16).map((s, i) => {
               const intensity = Math.min(Math.abs(s.change_pct) / 4, 1)
@@ -1247,7 +1454,7 @@ export default function DashboardPage() {
         </div>
 
         <div className="col-span-1 md:col-span-6 glass-card p-3 md:p-4 flex flex-col">
-          <h3 className="text-sm font-semibold mb-3 flex items-center gap-2 text-gray-800"><Lightbulb size={16} style={{ color: '#513CC8' }} /> 热力概念 {overview?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({overview.trade_date})</span>} <span className="text-[10px] text-gray-400 font-normal">({finalConceptData.length}个)</span></h3>
+          <h3 className="text-sm font-semibold mb-3 flex items-center gap-2 text-gray-800"><Lightbulb size={16} style={{ color: '#513CC8' }} /> 热力概念 {overview?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({fmtDate(overview.trade_date)})</span>} <span className="text-[10px] text-gray-400 font-normal">({finalConceptData.length}个)</span></h3>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-1.5 flex-1">
             {finalConceptData.slice((conceptHeatPage - 1) * 16, conceptHeatPage * 16).map((c, i) => {
               const changePct = c.change_pct || c.pct_change || 0

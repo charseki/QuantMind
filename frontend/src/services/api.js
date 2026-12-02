@@ -61,6 +61,9 @@ export const getTsStkAuction = (params) => api.get('/market/ts-auction', { param
 export const getTsMoneyflow = (params) => api.get('/market/ts-moneyflow', { params })
 export const getTsRealTimeStats = (params) => api.get('/market/ts-realtime-stats', { params })
 
+// 板块排行（同花顺行业/概念）
+export const getBoardRank = (params) => api.get('/market/board-rank', { params })
+
 // Watchlist
 export const getWatchlist = () => api.get('/watchlist')
 export const addWatchlistItem = (data) => api.post('/watchlist', data)
