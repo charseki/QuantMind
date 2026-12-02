@@ -481,12 +481,48 @@ func (h *Handler) getBroadcastCompany(c *gin.Context, keyword string) {
 	})
 }
 
+// normalizeTsCode 把前端传入的 6 位股票代码补全成 Tushare 的 ts_code 格式（600519 -> 600519.SH）。
+// 已经带后缀的原样返回（统一大写）。
+func normalizeTsCode(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, ".") {
+		return strings.ToUpper(raw)
+	}
+	if len(raw) == 6 {
+		allDigit := true
+		for _, r := range raw {
+			if r < '0' || r > '9' {
+				allDigit = false
+				break
+			}
+		}
+		if allDigit {
+			var tc string
+			if err := repository.DB.Raw("SELECT ts_code FROM ts_stock_basics WHERE symbol = ? LIMIT 1", raw).Scan(&tc).Error; err == nil && tc != "" {
+				return tc
+			}
+			switch raw[0] {
+			case '6':
+				return raw + ".SH"
+			case '0', '3':
+				return raw + ".SZ"
+			case '4', '8', '9':
+				return raw + ".BJ"
+			}
+		}
+	}
+	return raw
+}
+
 // ==================== Handler: GetBroadcastFinance ====================
 // Returns financial broadcast data: income, balance, cashflow, forecast, express, audit, mainbz, indicator
 func (h *Handler) GetBroadcastFinance(c *gin.Context) {
 	category := c.DefaultQuery("category", "forecast")
 	keyword := c.DefaultQuery("keyword", "")
-	tsCode := c.DefaultQuery("ts_code", "")
+	tsCode := normalizeTsCode(c.DefaultQuery("ts_code", ""))
 
 	// If keyword provided but no ts_code, try to resolve
 	if tsCode == "" && keyword != "" {

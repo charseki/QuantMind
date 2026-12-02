@@ -254,29 +254,31 @@ func fetchBatchQuotesTushare(codes []string) map[string]*model.StockQuote {
 
 	tradeDate := getLatestTradeDate()
 
-	// Fetch daily data for the latest trading day
-	// Try the latest date, if no data, try previous days
+	// Tushare 的 daily 接口一次只接受单个 ts_code（传逗号列表会返回空），
+	// 所以多只股票必须逐个查询；每只股票按最近的交易日回溯最多 5 天。
 	var dailyRows []map[string]interface{}
-	for attempt := 0; attempt < 5; attempt++ {
-		d := time.Now().AddDate(0, 0, -attempt)
-		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
-			continue
-		}
-		tradeDate = d.Format("20060102")
+	for _, tsCode := range tsCodes {
+		for attempt := 0; attempt < 5; attempt++ {
+			d := time.Now().AddDate(0, 0, -attempt)
+			if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+				continue
+			}
+			tradeDate = d.Format("20060102")
 
-		resp, err := callTushareAPI("daily", map[string]string{
-			"ts_code":    strings.Join(tsCodes, ","),
-			"trade_date": tradeDate,
-		}, "ts_code,trade_date,open,high,low,close,pre_close,change,pct_chg,vol,amount")
+			resp, err := callTushareAPI("daily", map[string]string{
+				"ts_code":    tsCode,
+				"trade_date": tradeDate,
+			}, "ts_code,trade_date,open,high,low,close,pre_close,change,pct_chg,vol,amount")
 
-		if err != nil {
-			log.Printf("[Tushare] daily API error for date %s: %v", tradeDate, err)
-			continue
-		}
-
-		dailyRows = tushareDataToMap(resp)
-		if len(dailyRows) > 0 {
-			break
+			if err != nil {
+				log.Printf("[Tushare] daily API error for %s/%s: %v", tsCode, tradeDate, err)
+				continue
+			}
+			rows := tushareDataToMap(resp)
+			if len(rows) > 0 {
+				dailyRows = append(dailyRows, rows...)
+				break
+			}
 		}
 	}
 

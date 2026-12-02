@@ -10,6 +10,7 @@ import {
   getTrendChart, getTrendChart5Day, getKLineRealtime, getGubaDiscussion, getChipDistribution
 } from '../services/api'
 import toast from 'react-hot-toast'
+import useEscapeClose from '../hooks/useEscapeClose'
 
 // ==================== Main Page ====================
 
@@ -86,7 +87,7 @@ export default function AIStockPickPage() {
             隔夜套利
           </h1>
           <p className="text-xs text-gray-500 mt-1">
-            尾盘选股八步筛选 | 交易日 13:30 / 14:30 / 15:30 自动运行 | 数据来源: AkShare + 东方财富
+            尾盘选股八步筛选 | 交易日 13:30 / 14:30 / 15:30 自动运行，其余时间仅「立即筛选」手动触发 | 数据来源: 腾讯 / AkShare / 东方财富
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -582,6 +583,7 @@ function StockRow({ pick, index, onSelect }) {
 // ==================== Stock Detail Modal ====================
 
 function StockDetailModal({ stock, onClose }) {
+  useEscapeClose(onClose, true)
   const [activeTab, setActiveTab] = useState('info')
   const [trendData, setTrendData] = useState(null)
   const [klineData, setKlineData] = useState(null)

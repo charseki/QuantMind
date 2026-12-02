@@ -3,14 +3,18 @@ import {
   getXiaofanCategories, createXiaofanCategory, updateXiaofanCategory, deleteXiaofanCategory,
   addXiaofanStock, removeXiaofanStock, getDataQuote, getDataKline, getDataResearch,
   getDataNews, getDataAnnounce, getChipDistribution, validateStockCode, getGubaDiscussion,
-  getDataMinute
+  getDataMinute, reorderXiaofanCategories, reorderXiaofanStocks
 } from '../services/api'
+import useStore from '../store/useStore'
 import { 
   Plus, Trash2, RefreshCw, Search, X, BarChart3, MessageCircle, FileText, 
   Newspaper, Edit3, FolderPlus, ExternalLink, Eye, Loader2,
-  Maximize2, Minimize2, Play, Pause, Clock, BookOpen, ChevronDown, AlertTriangle
+  Maximize2, Minimize2, Play, Pause, Clock, BookOpen, ChevronDown, AlertTriangle, GripVertical
 } from 'lucide-react'
 import toast from 'react-hot-toast'
+import useEscapeClose from '../hooks/useEscapeClose'
+import useDragSort from '../hooks/useDragSort'
+import StockCodeInput from '../components/StockCodeInput'
 
 // ==================== K线图组件 ====================
 function KlineChart({ klines, title, compact = false, darkMode = true }) {
@@ -450,6 +454,9 @@ export default function XiaofanSelectPage() {
 
   // Info modal (guba/news/announce)
   const [infoModal, setInfoModal] = useState({ open: false, type: '', code: '', name: '' })
+  useEscapeClose(() => setShowRotateMenu(false), showRotateMenu)
+  useEscapeClose(() => setInfoModal(m => ({ ...m, open: false })), infoModal.open)
+  useEscapeClose(() => setConfirmDialog(d => ({ ...d, open: false })), confirmDialog.open)
   const [modalData, setModalData] = useState([])
   const [modalLoading, setModalLoading] = useState(false)
 
@@ -479,6 +486,43 @@ export default function XiaofanSelectPage() {
   // Active stocks
   const activeCategory = useMemo(() => categories.find(c => c.id === activeCategoryId), [categories, activeCategoryId])
   const activeStocks = activeCategory?.stocks || []
+
+  // === 拖拽排序（分类 / 个股）—— 指针事件实现，按钮/画布上也能拖 ===
+  const user = useStore(s => s.user)
+  const isAdmin = (user?.role || '') === 'admin'
+
+  const handleCategoryReorder = async (nextIds) => {
+    const map = new Map(categories.map(c => [String(c.id), c]))
+    const next = nextIds.map(id => map.get(String(id))).filter(Boolean)
+    if (next.length !== categories.length) return
+    setCategories(next)
+    try {
+      const res = await reorderXiaofanCategories(next.map(c => Number(c.id)))
+      if (res.code !== 0) { toast.error('排序保存失败'); loadCategories() }
+      else toast.success('分类顺序已保存', { duration: 1200 })
+    } catch (e) { toast.error('排序保存失败'); loadCategories() }
+  }
+
+  const handleStockReorder = async (nextIds) => {
+    const map = new Map(activeStocks.map(s => [String(s.id), s]))
+    const next = nextIds.map(id => map.get(String(id))).filter(Boolean)
+    if (next.length !== activeStocks.length) return
+    setCategories(prev => prev.map(c => c.id === activeCategoryId ? { ...c, stocks: next } : c))
+    try {
+      const res = await reorderXiaofanStocks(activeCategoryId, next.map(s => Number(s.id)))
+      if (res.code !== 0) { toast.error('排序保存失败'); loadCategories() }
+      else toast.success('个股顺序已保存', { duration: 1200 })
+    } catch (e) { toast.error('排序保存失败'); loadCategories() }
+  }
+
+  const { dragId: dragCatId, overId: catOverId, begin: beginCatDrag } = useDragSort({
+    ids: categories.map(c => c.id),
+    onReorder: handleCategoryReorder,
+  })
+  const { dragId: dragStockId, overId: stockOverId, dragging: stockDragging, begin: beginStockDrag } = useDragSort({
+    ids: activeStocks.map(s => s.id),
+    onReorder: handleStockReorder,
+  })
 
   // === Fetch real-time quotes (1 minute interval) ===
   const fetchQuotes = useCallback(async () => {
@@ -533,7 +577,7 @@ export default function XiaofanSelectPage() {
 
   // === Auto-rotate categories ===
   useEffect(() => {
-    if (autoRotate && categories.length > 1) {
+    if (autoRotate && categories.length > 1 && !stockDragging) {
       rotateTimerRef.current = setInterval(() => {
         setActiveCategoryId(prev => {
           const idx = categories.findIndex(c => c.id === prev)
@@ -543,7 +587,7 @@ export default function XiaofanSelectPage() {
       }, rotateInterval * 60000)
     }
     return () => { if (rotateTimerRef.current) clearInterval(rotateTimerRef.current) }
-  }, [autoRotate, rotateInterval, categories])
+  }, [autoRotate, rotateInterval, categories, stockDragging])
 
   // === Fullscreen ===
   const toggleFullscreen = () => {
@@ -611,14 +655,14 @@ export default function XiaofanSelectPage() {
   const handleAddStock = async () => {
     if (!activeCategoryId) { toast.error('请先选择一个分类'); return }
     const code = addStockCode.replace(/\D/g, '')
-    if (!code || code.length !== 6) { toast.error('请输入6位股票代码'); return }
+    if (!code || code.length !== 6) { toast.error('请输入股票代码或名称，并从下拉列表中选择'); return }
 
     setAddingStock(true)
     try {
       // Step 1: Validate stock code and get real name
       const validateRes = await validateStockCode({ code })
       if (!validateRes.valid) {
-        toast.error(`无效股票代码 ${code}，请检查后重试`)
+        toast.error('未找到该股票，请从下拉列表中选择准确股票')
         setAddingStock(false)
         return
       }
@@ -732,7 +776,7 @@ export default function XiaofanSelectPage() {
         <div>
           <h1 className={`text-2xl font-bold ${isFullscreen ? 'text-white' : 'gradient-text'}`}>大雄精选</h1>
           <p className={`text-xs mt-1 ${isFullscreen ? 'text-gray-500' : 'text-gray-400'}`}>
-            自定义分类 · 多周期K线 · 通达信+腾讯+东方财富多源数据
+            自定义分类 · 多周期K线 · 腾讯+新浪多源数据
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -785,7 +829,23 @@ export default function XiaofanSelectPage() {
           {/* Category tabs */}
           <div className="flex items-center gap-1 flex-wrap flex-1">
             {categories.map(cat => (
-              <div key={cat.id} className="flex items-center group">
+              <div key={cat.id} className="flex items-center group rounded-lg"
+                data-sort-id={cat.id}
+                title={isAdmin ? '按住拖动可调整分类顺序' : '仅管理员可调整顺序'}
+                onMouseDown={isAdmin ? beginCatDrag(cat.id) : undefined}
+                draggable={false}
+                onDragStart={e => e.preventDefault()}
+                style={{
+                  opacity: dragCatId === cat.id ? 0.4 : 1,
+                  cursor: isAdmin ? 'grab' : 'default',
+                  userSelect: 'none',
+                  touchAction: isAdmin ? 'none' : 'auto',
+                  outline: (isAdmin && catOverId && String(catOverId) === String(cat.id) && String(dragCatId) !== String(cat.id)) ? '2px dashed #513CC8' : 'none',
+                  outlineOffset: '2px',
+                }}>
+                {isAdmin && editingCategory !== cat.id && (
+                  <GripVertical size={11} className="ml-0.5 mr-0.5 text-gray-300 opacity-0 group-hover:opacity-100 transition flex-shrink-0" />
+                )}
                 {editingCategory === cat.id ? (
                   <div className="flex items-center gap-1">
                     <input type="text" value={editName} onChange={e => setEditName(e.target.value)}
@@ -808,17 +868,22 @@ export default function XiaofanSelectPage() {
                 )}
                 {activeCategoryId === cat.id && editingCategory !== cat.id && (
                   <div className="flex ml-0.5 opacity-0 group-hover:opacity-100 transition">
-                    <button onClick={() => { setEditingCategory(cat.id); setEditName(cat.name) }}
-                      className="p-0.5 rounded text-gray-400 hover:text-[#513CC8]"><Edit3 size={11} /></button>
-                    <button onClick={() => handleDeleteCategory(cat.id)}
-                      className="p-0.5 rounded text-gray-400 hover:text-red-500"><Trash2 size={11} /></button>
+                    {isAdmin && (
+                      <>
+                        <button onClick={() => { setEditingCategory(cat.id); setEditName(cat.name) }}
+                          className="p-0.5 rounded text-gray-400 hover:text-[#513CC8]"><Edit3 size={11} /></button>
+                        <button onClick={() => handleDeleteCategory(cat.id)}
+                          className="p-0.5 rounded text-gray-400 hover:text-red-500"><Trash2 size={11} /></button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
             ))}
           </div>
 
-          {/* New category */}
+          {/* New category（仅管理员可新建/维护，全站共享） */}
+          {isAdmin && (
           <div className="flex items-center gap-2">
             <input type="text" value={newCategoryName} onChange={e => setNewCategoryName(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && handleCreateCategory()}
@@ -831,16 +896,16 @@ export default function XiaofanSelectPage() {
               <FolderPlus size={12} /> 新建
             </button>
           </div>
+          )}
         </div>
 
-        {/* Add stock */}
-        {activeCategoryId && (
+        {/* Add stock（仅管理员） */}
+        {activeCategoryId && isAdmin && (
           <div className="flex items-center gap-3 mt-3 pt-3 border-t border-gray-100/50">
             <div className="relative flex-1 max-w-[200px]">
               <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
-              <input type="text" value={addStockCode} onChange={e => setAddStockCode(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && handleAddStock()}
-                placeholder="输入6位股票代码"
+              <StockCodeInput value={addStockCode} onChange={setAddStockCode} onEnter={handleAddStock}
+                placeholder="代码或名称"
                 className={`w-full pl-8 pr-3 py-2 text-xs border rounded-lg focus:border-[#513CC8] focus:outline-none ${
                   isFullscreen ? 'bg-gray-800 border-gray-700 text-white placeholder-gray-500' : 'border-gray-200'}`} />
             </div>
@@ -908,6 +973,19 @@ export default function XiaofanSelectPage() {
 
             return (
               <div key={stock.id}
+                data-sort-id={stock.id}
+                title={isAdmin ? '按住拖动可调整个股顺序' : '仅管理员可调整顺序'}
+                onMouseDown={isAdmin ? beginStockDrag(stock.id) : undefined}
+                draggable={false}
+                onDragStart={e => e.preventDefault()}
+                style={{
+                  opacity: dragStockId === stock.id ? 0.4 : 1,
+                  cursor: isAdmin ? 'grab' : 'default',
+                  userSelect: 'none',
+                  touchAction: isAdmin ? 'none' : 'auto',
+                  outline: (isAdmin && stockOverId && String(stockOverId) === String(stock.id) && String(dragStockId) !== String(stock.id)) ? '2px dashed #513CC8' : 'none',
+                  outlineOffset: '2px',
+                }}
                 className={`rounded-xl overflow-hidden transition-all hover:shadow-xl ${
                   isFullscreen ? 'bg-gray-900/80 border border-gray-800 hover:border-gray-600' : 'bg-white border border-gray-200 hover:border-[#513CC8]/30 shadow-sm'
                 }`}>
@@ -933,6 +1011,7 @@ export default function XiaofanSelectPage() {
                     )}
                   </div>
                   <div className="flex items-center gap-1">
+                    {isAdmin && <GripVertical size={12} className="text-gray-300 mr-0.5" />}
                     {/* Info buttons */}
                     <button onClick={() => openInfoModal('guba', stock.code, stock.name)}
                       className={`p-1 rounded transition ${isFullscreen ? 'text-gray-500 hover:text-yellow-400 hover:bg-gray-800' : 'text-gray-400 hover:text-[#513CC8] hover:bg-[#F0EDFA]'}`}
@@ -944,20 +1023,17 @@ export default function XiaofanSelectPage() {
                       title="新闻">
                       <Newspaper size={12} />
                     </button>
-                    <button onClick={() => openInfoModal('announce', stock.code, stock.name)}
-                      className={`p-1 rounded transition ${isFullscreen ? 'text-gray-500 hover:text-orange-400 hover:bg-gray-800' : 'text-gray-400 hover:text-[#513CC8] hover:bg-[#F0EDFA]'}`}
-                      title="公告">
-                      <FileText size={12} />
-                    </button>
                     <button onClick={() => openInfoModal('research', stock.code, stock.name)}
                       className={`p-1 rounded transition ${isFullscreen ? 'text-gray-500 hover:text-purple-400 hover:bg-gray-800' : 'text-gray-400 hover:text-[#513CC8] hover:bg-[#F0EDFA]'}`}
                       title="研报">
                       <BookOpen size={12} />
                     </button>
-                    <button onClick={() => handleRemoveStock(stock.id, stock.name || stock.code)}
-                      className={`p-1 rounded transition ${isFullscreen ? 'text-gray-600 hover:text-red-400 hover:bg-gray-800' : 'text-gray-300 hover:text-red-500 hover:bg-red-50'}`}>
-                      <Trash2 size={11} />
-                    </button>
+                    {isAdmin && (
+                      <button onClick={() => handleRemoveStock(stock.id, stock.name || stock.code)}
+                        className={`p-1 rounded transition ${isFullscreen ? 'text-gray-600 hover:text-red-400 hover:bg-gray-800' : 'text-gray-300 hover:text-red-500 hover:bg-red-50'}`}>
+                        <Trash2 size={11} />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1032,7 +1108,7 @@ export default function XiaofanSelectPage() {
       {/* Footer info */}
       {activeStocks.length > 0 && (
         <div className={`text-center text-[10px] py-2 ${isFullscreen ? 'text-gray-600' : 'text-gray-400'}`}>
-          共 {activeStocks.length} 只 · 数据源：通达信 + 腾讯 + 东方财富 · 5分钟自动刷新
+          共 {activeStocks.length} 只 · 数据源：腾讯 + 新浪 · 5分钟自动刷新
           {autoRotate && ` · 轮播中(${rotateInterval}分钟)`}
         </div>
       )}

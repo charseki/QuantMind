@@ -61,12 +61,21 @@ func (h *Handler) GetTrendChart(c *gin.Context) {
 	response.Success(c, result)
 }
 
-// GetTrendChart5Day returns 5-day intraday trend data (with retry + fallback)
+// GetTrendChart5Day returns 5-day intraday trend data.
+// 腾讯 day/query 在本机稳定（~0.2s），东财 push2his/push2 已不可达，
+// 所以顺序反过来：腾讯优先，东财仅作最后兜底。
 func (h *Handler) GetTrendChart5Day(c *gin.Context) {
 	code := c.Query("code")
 	if code == "" {
 		response.BadRequest(c, "请提供股票代码")
 		return
+	}
+
+	if tcData, tcErr := tcFetchTrend5Day(code); tcErr == nil {
+		response.Success(c, tcData)
+		return
+	} else {
+		log.Printf("[TrendChart5Day] 腾讯源失败: %v, 尝试东财(本机通常不可达)", tcErr)
 	}
 
 	secid := buildSecID(code)
@@ -78,14 +87,14 @@ func (h *Handler) GetTrendChart5Day(c *gin.Context) {
 	var data []byte
 	var err error
 	for _, u := range urls {
-		data, err = fetchEastmoneyAPIWithRetry(u, 3)
+		data, err = fetchEastmoneyAPIWithRetry(u, 2)
 		if err == nil && len(data) > 0 {
 			break
 		}
 		log.Printf("[TrendChart5Day] Source failed: %v, trying next...", err)
 	}
 	if err != nil || len(data) == 0 {
-		response.InternalError(c, "获取5日分时数据失败(已重试3次+切换接口)")
+		response.InternalError(c, "获取5日分时数据失败(腾讯+东财均不可用)")
 		return
 	}
 
@@ -609,6 +618,7 @@ func (h *Handler) GetStockFundFlow(c *gin.Context) {
 
 // GetWatchlist returns user's watchlist
 func (h *Handler) GetWatchlist(c *gin.Context) {
+	// 自选股按账号隔离：每个用户只看自己的列表
 	userID, _ := c.Get("user_id")
 	var items []model.WatchlistItem
 	repository.DB.Where("user_id = ?", userID).Order("sort_order asc, created_at desc").Find(&items)
@@ -659,7 +669,7 @@ func (h *Handler) AddWatchlistItem(c *gin.Context) {
 	response.Success(c, item)
 }
 
-// RemoveWatchlistItem removes a stock from watchlist
+// RemoveWatchlistItem removes a stock from the current user's watchlist
 func (h *Handler) RemoveWatchlistItem(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 	code := c.Param("code")
@@ -670,8 +680,9 @@ func (h *Handler) RemoveWatchlistItem(c *gin.Context) {
 		return
 	}
 
+	uid, _ := userID.(uint)
 	repository.DB.Create(&model.AuditLog{
-		UserID: userID.(uint), Module: "watchlist", Action: "delete",
+		UserID: uid, Module: "watchlist", Action: "delete",
 		Target: code, Detail: fmt.Sprintf("删除自选股: %s", code),
 		IP: c.ClientIP(), Status: "success",
 	})
@@ -681,6 +692,7 @@ func (h *Handler) RemoveWatchlistItem(c *gin.Context) {
 
 // GetWatchlistQuotes returns real-time quotes for all watchlist items
 func (h *Handler) GetWatchlistQuotes(c *gin.Context) {
+	// 自选股按账号隔离
 	userID, _ := c.Get("user_id")
 	var items []model.WatchlistItem
 	repository.DB.Where("user_id = ?", userID).Order("sort_order asc, created_at desc").Find(&items)
@@ -2236,9 +2248,38 @@ func (h *Handler) GetSectorFundFlow(c *gin.Context) {
 		fs = "m:90+t:2"
 	}
 
-	// Fetch all pages from Eastmoney
+	// 优先：同花顺板块资金流（akshare 微服务 /board_fund_flow，本机可用）。
+	// 东财 push2 clist 从这台机器已不可达，只作兜底。
 	allFlows := []gin.H{}
-	for p := 1; p <= 10; p++ {
+	var ff brFFPayload
+	if err := akFetchData("/board_fund_flow", nil, &ff); err == nil {
+		rows := ff.Industry
+		if category == "concept" {
+			rows = ff.Concept
+		}
+		for _, r := range rows {
+			allFlows = append(allFlows, gin.H{
+				"name":       r.Name,
+				"code":       "",
+				"change_pct": r.Pct,
+				"net_flow":   r.NetAmount, // 亿元
+				"flow_in":    0.0,
+				"flow_out":   0.0,
+				"net_pct":    0.0,
+				"lead_stock": r.LeadStock,
+			})
+		}
+		if len(allFlows) > 0 {
+			sort.SliceStable(allFlows, func(i, j int) bool {
+				return allFlows[i]["net_flow"].(float64) > allFlows[j]["net_flow"].(float64)
+			})
+			log.Printf("[SectorFundFlow] 同花顺板块资金流 %s: %d 条", category, len(allFlows))
+		}
+	}
+
+	// 兜底：东财 clist（本机通常不可达）
+	if len(allFlows) == 0 {
+		for p := 1; p <= 10; p++ {
 		url := fmt.Sprintf("https://push2.eastmoney.com/api/qt/clist/get?pn=%d&pz=100&po=1&np=1&fltt=2&invt=2&fid=f62&fs=%s&fields=f2,f3,f12,f14,f62,f66,f69,f72,f75,f184,f204,f205", p, fs)
 		data, err := fetchEastmoneyAPIWithRetry(url, 3)
 		if err != nil {
@@ -2275,6 +2316,8 @@ func (h *Handler) GetSectorFundFlow(c *gin.Context) {
 				"lead_stock": safeString(d, "f204"),
 			})
 		}
+	}
+
 	}
 
 	// Paginate
@@ -2416,7 +2459,21 @@ func fetchDatacenterAPIWithRetry(url string, maxRetries int) ([]byte, error) {
 
 // fetchBatchQuotes fetches multiple stock quotes using Tushare (primary) with Eastmoney fallback
 func fetchBatchQuotes(codes []string) map[string]*model.StockQuote {
-	// Use Tushare as primary data source to fix price bugs
+	// 腾讯批量实时报价：一次请求拿全部代码，实时且不受 Tushare 单票限制
+	if tcQuotes := tcFetchQuoteModels(codes); len(tcQuotes) > 0 {
+		valid := 0
+		for _, q := range tcQuotes {
+			if q.Price > 0 {
+				valid++
+			}
+		}
+		if valid > 0 {
+			log.Printf("[fetchBatchQuotes] 腾讯批量报价 %d/%d", valid, len(codes))
+			return tcQuotes
+		}
+	}
+
+	// 兜底：Tushare（注意 daily 接口一次只接受单个 ts_code，多代码要逐个查）
 	result := fetchBatchQuotesTushare(codes)
 
 	// Check if we got valid data for at least some codes
@@ -2432,7 +2489,7 @@ func fetchBatchQuotes(codes []string) map[string]*model.StockQuote {
 	}
 
 	// Fallback to Eastmoney only if Tushare returned nothing
-	log.Printf("[fetchBatchQuotes] Tushare returned no data, falling back to Eastmoney")
+	log.Printf("[fetchBatchQuotes] Tencent/Tushare returned no data, falling back to Eastmoney")
 	return fetchBatchQuotesEastmoney(codes)
 }
 
@@ -2583,17 +2640,18 @@ func fetchFundFlowSummary(code string) gin.H {
 
 	data, err := fetchEastmoneyAPI(url)
 	if err != nil {
-		return gin.H{"main_net": 0, "retail_net": 0}
+		// 东财不可达时用 Tushare moneyflow 兜底（取最近一个交易日的净流入，单位元）
+		return fundFlowSummaryFromTushare(code)
 	}
 
 	var raw map[string]interface{}
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return gin.H{"main_net": 0, "retail_net": 0}
+		return fundFlowSummaryFromTushare(code)
 	}
 
 	resultData, ok := raw["data"].(map[string]interface{})
 	if !ok {
-		return gin.H{"main_net": 0, "retail_net": 0}
+		return fundFlowSummaryFromTushare(code)
 	}
 
 	if klinesRaw, ok := resultData["klines"].([]interface{}); ok && len(klinesRaw) > 0 {
@@ -2610,6 +2668,19 @@ func fetchFundFlowSummary(code string) gin.H {
 		}
 	}
 
+	return fundFlowSummaryFromTushare(code)
+}
+
+// fundFlowSummaryFromTushare 东财不可用时的兜底：Tushare moneyflow 最近一行。
+// 前端 formatAmount 以「万元」为单位（>=10000 万按亿显示），所以这里从元换算成万元。
+func fundFlowSummaryFromTushare(code string) gin.H {
+	rows := fetchTushareFundFlow(code, 1)
+	if len(rows) > 0 {
+		last := rows[len(rows)-1]
+		main, _ := last["main_net"].(float64)
+		retail, _ := last["retail_net"].(float64)
+		return gin.H{"main_net": main / 10000, "retail_net": retail / 10000}
+	}
 	return gin.H{"main_net": 0, "retail_net": 0}
 }
 

@@ -10,6 +10,7 @@ import {
   Calendar, ArrowUpRight, ArrowDownRight, Crown, ChevronLeft, ChevronRight, X,
   Download
 } from 'lucide-react'
+import useEscapeClose from '../hooks/useEscapeClose'
 
 // ==================== Format Utility ====================
 function formatAmt(val) {
@@ -126,6 +127,7 @@ function SummaryCards({ traders }) {
 // ==================== Modern Calendar Picker (Grid Style with Month Navigation) ====================
 function CalendarPicker({ dates, tradeDate, onChange }) {
   const [open, setOpen] = useState(false)
+  useEscapeClose(() => setOpen(false), open)
   const [viewMonth, setViewMonth] = useState(() => {
     // Initialize to the month of the selected trade date, or current month
     if (tradeDate) {

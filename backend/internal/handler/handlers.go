@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,8 +28,36 @@ func New() *Handler { return &Handler{} }
 // ==================== Auth ====================
 
 type LoginRequest struct {
-	Username string `json:"username" binding:"required"`
-	Password string `json:"password" binding:"required"`
+	// 不使用 binding:"required"：空账号/空密码也走统一的"用户名或密码不正确"，
+	// 避免 400 与 401 的差异成为可探测信号。
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// 登录失败统一提示（反用户名枚举）
+// 无论是"用户不存在 / 密码错误 / 账户已禁用"，对客户端都只返回这一句，
+// 且状态码固定 401、业务码固定 -1、响应结构固定 {code,message,data}。
+const loginFailedMessage = "用户名或密码不正确"
+
+// dummyPasswordHash 用于"用户不存在"分支的空跑 bcrypt 校验：
+// 真实分支要花一次 bcrypt 的时间（cost 10 约 60~100ms），若不存在分支直接返回，
+// 攻击者能靠响应时间判断用户名是否存在。这里用同 cost 的哑哈希对齐耗时。
+var dummyPasswordHash []byte
+
+func init() {
+	if h, err := bcrypt.GenerateFromPassword([]byte("quantmind-timing-dummy"), bcrypt.DefaultCost); err == nil {
+		dummyPasswordHash = h
+	}
+}
+
+// recordLoginFailure 只在服务端留痕（审计日志 + 应用日志），真实原因不下发客户端
+func recordLoginFailure(c *gin.Context, username, reason string) {
+	log.Printf("[login] 登录失败 username=%q reason=%s ip=%s ua=%q", username, reason, c.ClientIP(), c.Request.UserAgent())
+	repository.DB.Create(&model.AuditLog{
+		UserID: 0, Username: username,
+		Module: "login", Action: "login_failed", Target: "auth",
+		Detail: "登录失败（" + reason + "）", IP: c.ClientIP(), Status: "failed",
+	})
 }
 
 func (h *Handler) Login(c *gin.Context) {
@@ -38,19 +67,38 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 
+	// 空账号/空密码也按"认证失败"处理，避免与上面两种分支产生可区分的响应
+	if strings.TrimSpace(req.Username) == "" || req.Password == "" {
+		// 同样跑一次 bcrypt，保证所有认证失败分支耗时一致
+		if len(dummyPasswordHash) > 0 {
+			_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(req.Password))
+		}
+		recordLoginFailure(c, req.Username, "empty_credentials")
+		response.Unauthorized(c, loginFailedMessage)
+		return
+	}
+
 	var user model.User
 	if err := repository.DB.Where("username = ?", req.Username).First(&user).Error; err != nil {
-		response.Unauthorized(c, "用户不存在")
+		// 用户不存在：照样跑一次 bcrypt，让响应时间与"密码错误"一致
+		if len(dummyPasswordHash) > 0 {
+			_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(req.Password))
+		}
+		recordLoginFailure(c, req.Username, "user_not_found")
+		response.Unauthorized(c, loginFailedMessage)
+		return
+	}
+
+	// 先验密码再判禁用：禁用账户也要先付出同样的校验成本
+	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)); err != nil {
+		recordLoginFailure(c, req.Username, "wrong_password")
+		response.Unauthorized(c, loginFailedMessage)
 		return
 	}
 
 	if !user.IsActive {
-		response.Unauthorized(c, "账户已禁用")
-		return
-	}
-
-	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)); err != nil {
-		response.Unauthorized(c, "密码错误")
+		recordLoginFailure(c, req.Username, "account_disabled")
+		response.Unauthorized(c, loginFailedMessage)
 		return
 	}
 

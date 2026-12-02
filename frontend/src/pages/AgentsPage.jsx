@@ -2,12 +2,14 @@ import { useState, useEffect } from 'react'
 import { listAgents, createAgent, updateAgent, deleteAgent, listSkills } from '../services/api'
 import { Bot, Plus, Edit3, Trash2, Save, X } from 'lucide-react'
 import toast from 'react-hot-toast'
+import useEscapeClose from '../hooks/useEscapeClose'
 
 export default function AgentsPage() {
   const [agents, setAgents] = useState([])
   const [skills, setSkills] = useState([])
   const [editing, setEditing] = useState(null)
   const [showForm, setShowForm] = useState(false)
+  useEscapeClose(() => setShowForm(false), showForm)
   const [form, setForm] = useState({ name: '', description: '', system_prompt: '', model: 'deepseek-chat', temperature: 0.3, max_tokens: 4096, agent_type: 'custom', icon: 'Bot' })
 
   useEffect(() => { load() }, [])

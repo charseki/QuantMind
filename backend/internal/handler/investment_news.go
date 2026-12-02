@@ -2,6 +2,7 @@ package handler
 
 import (
 	"crypto/md5"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -97,6 +98,8 @@ var newsSources = []newsSource{
 	// 机器人/自动化
 	{Name: "The Robot Report", Hint: "robot", URL: "https://www.therobotreport.com/feed/"},
 	{Name: "IEEE Robotics", Hint: "robot", URL: "https://spectrum.ieee.org/feeds/topic/robotics.rss"},
+	{Name: "Robotics 24/7", Hint: "robot", URL: "https://www.robotics247.com/rss" },
+	{Name: "IEEE Spectrum AI", Hint: "robot", URL: "https://spectrum.ieee.org/feeds/topic/artificial-intelligence.rss"},
 	// 汽车/新能源车
 	{Name: "Electrek", Hint: "auto", URL: "https://electrek.co/feed/"},
 	{Name: "InsideEVs", Hint: "auto", URL: "https://insideevs.com/rss/news/"},
@@ -110,7 +113,9 @@ var newsSources = []newsSource{
 	{Name: "NASA", Hint: "space", URL: "https://www.nasa.gov/news-release/feed/"},
 	// 网络安全
 	{Name: "Krebs on Security", Hint: "security", URL: "https://krebsonsecurity.com/feed/"},
-	{Name: "BleepingComputer", Hint: "security", URL: "https://www.bleepingcomputer.com/feed/"},
+	{Name: "嘶吼", Hint: "security", URL: "https://www.4hou.com/feed"},
+	{Name: "DarkReading", Hint: "security", URL: "https://www.darkreading.com/rss.xml"},
+	{Name: "CyberScoop", Hint: "security", URL: "https://cyberscoop.com/feed/"},
 	// 科技/互联网
 	{Name: "TechCrunch", Hint: "tech", URL: "https://techcrunch.com/feed/"},
 	{Name: "The Verge", Hint: "tech", URL: "https://www.theverge.com/rss/index.xml"},
@@ -165,7 +170,8 @@ func fetchRSSFeed(source newsSource, since time.Time) []rssItem {
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("User-Agent", "QuantMind/2.0 NewsBot")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+	req.Header.Set("Accept", "application/rss+xml, application/xml, text/xml, */*")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -477,9 +483,6 @@ func (h *Handler) fetchAndStoreNews() {
 	// Process each track
 	for _, track := range newsTracks {
 		items := allItems[track.Key]
-		if len(items) == 0 {
-			continue
-		}
 
 		// Deduplicate by hash
 		seen := make(map[string]bool)
@@ -547,10 +550,116 @@ func (h *Handler) fetchAndStoreNews() {
 			repository.DB.Create(&highlight)
 		}
 
+		// AI 补充：每个赛道每天都会有一份「AI 摘要」资讯（RSS 不足时多补几条），
+		// 保证 12 个赛道每天都有当日内容；RSS 仍然是主来源，AI 条目标注来源不伪造链接。
+		need := 3
+		if len(unique) < 5 {
+			need = 5 - len(unique)
+		}
+		aiCount := h.storeAITrackNews(track, need, today)
+		if aiCount > 0 {
+			log.Printf("[News] Track %s: AI 补充 %d 条", track.Name, aiCount)
+			if highlightsStr == "" {
+				repository.DB.Where("track = ? AND fetch_date = ?", track.Key, today).Delete(&InvestmentHighlight{})
+				repository.DB.Create(&InvestmentHighlight{
+					Track: track.Key, TrackName: track.Name, FetchDate: today,
+					Content: "AI 摘要：" + track.Name + " 今日要点由模型整理，仅供参考。",
+				})
+			}
+		}
+
 		log.Printf("[News] Track %s: stored %d items", track.Name, len(unique))
 	}
 
 	log.Printf("[News] Fetch complete for %s", today)
+}
+
+// storeAITrackNews 用系统配置的大模型按赛道生成当天资讯，写入 investment_news（Source=AI 摘要）。
+// 返回写入条数；没有配置 AI 时返回 0（不影响 RSS 内容）。
+func (h *Handler) storeAITrackNews(track newsTrack, need int, today string) int {
+	baseURL, apiKey, model := getDecisionAIConfig()
+	if baseURL == "" || apiKey == "" {
+		return 0
+	}
+
+	// 当天已有 AI 条目就跳过，避免每 30 分钟重复调用大模型（RSS 仍然持续更新）
+	var existing int64
+	repository.DB.Model(&InvestmentNews{}).
+		Where("track = ? AND fetch_date = ? AND source = ?", track.Key, today, "AI 摘要").Count(&existing)
+	if existing > 0 {
+		return 0
+	}
+
+	if need <= 0 {
+		need = 3
+	}
+	if need > 5 {
+		need = 5
+	}
+
+	prompt := fmt.Sprintf(`你是资深行业研究员。今天是 %s。请针对「%s」赛道，给出今天最值得关注的 %d 条资讯。
+
+要求：
+1. 全部使用简体中文；
+2. 每条包含 title（40 字以内）和 summary（80 字以内）；
+3. 只写你有把握的行业趋势或已公开报道的事件，不要编造具体数字、股价、具体机构的不实合作；
+4. 不要输出来源名称、不要编造链接；
+5. 严格输出 JSON 数组，不要任何解释：{"items":[{"title":"...","summary":"..."}]}`, today, track.Name, need)
+
+	resp := callLLMForReview(baseURL, apiKey, model, prompt)
+	if strings.TrimSpace(resp) == "" {
+		return 0
+	}
+
+	// 去掉 markdown 代码块
+	body := resp
+	if i := strings.Index(body, "{"); i > 0 {
+		body = body[i:]
+	}
+	if j := strings.LastIndex(body, "}"); j > 0 && j < len(body)-1 {
+		body = body[:j+1]
+	}
+
+	var parsed struct {
+		Items []struct {
+			Title   string `json:"title"`
+			Summary string `json:"summary"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		log.Printf("[News] AI 生成 %s 解析失败: %v (raw=%.120s)", track.Name, err, resp)
+		return 0
+	}
+
+	// 每次刷新覆盖当天该赛道的 AI 内容
+	repository.DB.Where("track = ? AND fetch_date = ? AND source = ?", track.Key, today, "AI 摘要").
+		Delete(&InvestmentNews{})
+
+	count := 0
+	now := time.Now()
+	for _, it := range parsed.Items {
+		title := strings.TrimSpace(it.Title)
+		if title == "" {
+			continue
+		}
+		news := InvestmentNews{
+			Track:     track.Key,
+			TrackName: track.Name,
+			Source:    "AI 摘要",
+			Title:     title,
+			TitleCN:   title,
+			Summary:   strings.TrimSpace(it.Summary),
+			Link:      "",
+			PubDate:   now,
+			FetchDate: today,
+			Hash:      newsHash("ai|"+track.Key+"|"+today+"|"+title, ""),
+		}
+		repository.DB.Where("hash = ?", news.Hash).Delete(&InvestmentNews{})
+		if err := repository.DB.Create(&news).Error; err == nil {
+			count++
+		}
+	}
+	return count
 }
 
 // ==================== API Handlers ====================
@@ -650,9 +759,9 @@ func StartNewsScheduler(h *Handler) {
 		go h.fetchAndStoreNews()
 	}
 
-	// Schedule every 4 hours
+	// Schedule every 30 minutes（当天资讯实时更新），RSS 抓不到的赛道由大模型补足
 	go func() {
-		ticker := time.NewTicker(4 * time.Hour)
+		ticker := time.NewTicker(30 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
 			h.fetchAndStoreNews()

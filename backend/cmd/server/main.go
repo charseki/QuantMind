@@ -51,6 +51,9 @@ func main() {
 	// Start AI Stock Pick hourly scheduler
 	handler.StartAIStockPickScheduler()
 
+	// 大雄精选：交易日 15:05 盘后落库（日/周/月K + 分时 + 收盘快照）
+	handler.StartXiaofanEODCache()
+
 	// Start Hot Money daily data collection scheduler
 	handler.StartHotMoneyScheduler()
 
@@ -102,6 +105,7 @@ func main() {
 		auth.GET("/market/dragon-tiger", h.GetDragonTiger)
 		auth.GET("/market/board-ladder", h.GetBoardLadder)
 		auth.GET("/market/quote", h.GetStockQuote)
+		auth.GET("/market/stock-search", h.SearchStock)
 		auth.GET("/market/kline", h.GetKLine)
 		auth.GET("/market/sectors", h.GetSectorList)
 		auth.POST("/market/fetch", h.FetchMarketData)
@@ -130,9 +134,13 @@ func main() {
 		// 看板大屏 - 大盘速览+涨跌分布+情绪温度
 		auth.GET("/market/dashboard-overview", h.GetDashboardOverview) // 大盘速览(指数/涨跌分布/情绪)
 		auth.GET("/market/amount-analysis", h.GetAmountAnalysis)      // 成交分析(每小时累计成交额+量价总结)
+		auth.GET("/market/amount-trend", h.GetAmountTrend)            // 成交分析-近30日(成交额柱+上证指数折线)
 
 		// 板块排行(同花顺行业/概念 涨幅/主力净流入/涨跌停数/涨速)
 		auth.GET("/market/board-rank", h.GetBoardRank)
+
+		// 大盘异动（上证指数分时 + 二级行业异动 + 异动详情）
+		auth.GET("/market/intraday-anomaly", h.GetIntradayAnomaly)
 
 		// 股市播报 & 财务播报
 		auth.GET("/market/broadcast", h.GetBroadcastMarket)           // 股市播报(ST/港通/盘前/公司)
@@ -182,11 +190,13 @@ func main() {
 		// 大雄精选 (Xiaofan Select)
 		auth.GET("/xiaofan/categories", h.GetXiaofanCategories)
 		auth.POST("/xiaofan/categories", h.CreateXiaofanCategory)
+		auth.POST("/xiaofan/categories/reorder", h.ReorderXiaofanCategories)
 		auth.PUT("/xiaofan/categories/:id", h.UpdateXiaofanCategory)
 		auth.DELETE("/xiaofan/categories/:id", h.DeleteXiaofanCategory)
 		auth.GET("/xiaofan/categories/:id/stocks", h.GetXiaofanCategoryStocks)
 		auth.POST("/xiaofan/categories/:id/stocks", h.AddXiaofanStock)
 		auth.POST("/xiaofan/categories/:id/stocks/batch", h.BatchAddXiaofanStocks)
+		auth.POST("/xiaofan/stocks/reorder", h.ReorderXiaofanStocks)
 		auth.DELETE("/xiaofan/stocks/:stockId", h.RemoveXiaofanStock)
 
 		// 数据服务代理 (Data Service Proxy - mootdx/tencent/akshare/cninfo/eastmoney)

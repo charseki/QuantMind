@@ -3,6 +3,7 @@ import { getStockQuote, getTrendChart, getChipDistribution, getStockFundFlow } f
 import { Search, TrendingUp, RefreshCw, Database, BarChart3, Activity } from 'lucide-react'
 import { AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine, CartesianGrid, Cell } from 'recharts'
 import toast from 'react-hot-toast'
+import StockCodeInput from '../components/StockCodeInput'
 
 const SOURCES = [
   { key: 'eastmoney', label: '东方财富', color: '#513CC8' },
@@ -22,7 +23,7 @@ export default function RealtimePage() {
   const [activeTab, setActiveTab] = useState('trend')
 
   const fetchQuote = async () => {
-    if (!code) { toast.error('请输入股票代码'); return }
+    if (!code) { toast.error('请输入股票代码或名称，并从下拉列表中选择'); return }
     const cleanCode = code.replace(/\D/g, '')
     setLoading(true)
     try {
@@ -75,10 +76,11 @@ export default function RealtimePage() {
         <div className="flex items-center gap-3">
           <div className="relative flex-1 max-w-md">
             <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-            <input
-              type="text" value={code} onChange={e => setCode(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && fetchQuote()}
-              placeholder="输入股票代码 如 600519、000001、300750"
+            <StockCodeInput
+              value={code}
+              onChange={setCode}
+              onEnter={fetchQuote}
+              placeholder="输入股票代码或名称，如 600519、贵州茅台"
               className="w-full pl-10 pr-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-gray-900 placeholder-gray-400 focus:border-[#513CC8] focus:ring-2 focus:ring-[#513CC8]/10 focus:outline-none text-sm"
             />
           </div>

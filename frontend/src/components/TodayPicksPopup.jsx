@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { getTodayPicks } from '../services/api'
+import useEscapeClose from '../hooks/useEscapeClose'
 import { Megaphone, X, Target, Eye, TrendingUp, ChevronRight, Sparkles, ExternalLink } from 'lucide-react'
 
 export default function TodayPicksPopup() {
@@ -59,6 +60,10 @@ export default function TodayPicksPopup() {
     const today = new Date().toISOString().slice(0, 10)
     sessionStorage.setItem(`picks_dismissed_${today}`, '1')
   }
+
+  useEscapeClose(() => {
+    if (visible) handleDismiss()
+  }, visible)
 
   const handleReopen = () => {
     const today = new Date().toISOString().slice(0, 10)

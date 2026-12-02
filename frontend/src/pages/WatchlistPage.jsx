@@ -3,6 +3,7 @@ import { getWatchlistQuotes, addWatchlistItem, removeWatchlistItem, getStockQuot
 import { Plus, Trash2, RefreshCw, Star, Search, TrendingUp, TrendingDown, ArrowUpDown, X, BarChart3, Activity, DollarSign, Users, LineChart, MessageCircle, Eye, Share2, Image, Video, ExternalLink, Loader2, AlertTriangle } from 'lucide-react'
 import { AreaChart, Area, BarChart, Bar, LineChart as RLineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Legend, ComposedChart, ReferenceLine } from 'recharts'
 import toast from 'react-hot-toast'
+import StockCodeInput from '../components/StockCodeInput'
 
 // ==================== ChipPeakChart Component ====================
 // A professional K-line candlestick chart with overlaid chip peak distribution bars
@@ -643,7 +644,7 @@ export default function WatchlistPage() {
   const handleAdd = async () => {
     const code = addCode.replace(/\D/g, '')
     if (!code || code.length !== 6) {
-      toast.error('请输入6位股票代码')
+      toast.error('请输入股票代码或名称，并从下拉列表中选择')
       return
     }
     setAdding(true)
@@ -956,7 +957,7 @@ export default function WatchlistPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold gradient-text">自选个股</h1>
-          <p className="text-xs text-gray-400 mt-1">对接东方财富 · 实时涨幅 · 主力/散户资金 · 5日收盘价 · 点击查看详情</p>
+          <p className="text-xs text-gray-400 mt-1">腾讯实时行情 · 主力/散户资金 · 5日收盘价 · 点击查看详情</p>
         </div>
         <div className="flex items-center gap-2">
           {selected.size > 0 && (
@@ -978,10 +979,11 @@ export default function WatchlistPage() {
         <div className="flex items-center gap-3">
           <div className="relative flex-1 max-w-md">
             <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-            <input
-              type="text" value={addCode} onChange={e => setAddCode(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && handleAdd()}
-              placeholder="输入股票代码添加自选 如 600519"
+            <StockCodeInput
+              value={addCode}
+              onChange={setAddCode}
+              onEnter={handleAdd}
+              placeholder="输入代码或名称添加自选，如 600519、贵州茅台"
               className="w-full pl-10 pr-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-gray-900 placeholder-gray-400 focus:border-[#513CC8] focus:ring-2 focus:ring-[#513CC8]/10 focus:outline-none text-sm"
             />
           </div>
@@ -1130,7 +1132,7 @@ export default function WatchlistPage() {
               </table>
               <div className="px-4 py-2 bg-gray-50/50 text-xs text-gray-400 flex items-center justify-between border-t border-gray-100">
                 <span>共 {stocks.length} 只自选股 · 点击行查看详细图表</span>
-                <span>数据来源：东方财富 · 自动刷新</span>
+                <span>数据来源：腾讯财经（实时）· 自动刷新</span>
               </div>
             </div>
           )}

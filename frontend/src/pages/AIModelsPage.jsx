@@ -2,12 +2,14 @@ import { useState, useEffect } from 'react'
 import { listAIProviders, updateAIProvider, testAIProvider, createAIProvider } from '../services/api'
 import { Database, Check, X, Loader2, Eye, EyeOff, Plus, TestTube } from 'lucide-react'
 import toast from 'react-hot-toast'
+import useEscapeClose from '../hooks/useEscapeClose'
 
 export default function AIModelsPage() {
   const [providers, setProviders] = useState([])
   const [testing, setTesting] = useState(null)
   const [showKeys, setShowKeys] = useState({})
   const [showAdd, setShowAdd] = useState(false)
+  useEscapeClose(() => setShowAdd(false), showAdd)
   const [newProvider, setNewProvider] = useState({ name: '', label: '', base_url: '', api_key: '', model: '', category: 'llm', is_enabled: true })
 
   useEffect(() => { load() }, [])

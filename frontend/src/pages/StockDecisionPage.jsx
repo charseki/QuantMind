@@ -3,6 +3,7 @@ import { Search, TrendingUp, TrendingDown, AlertTriangle, RefreshCw, Clock, BarC
 import { analyzeStock, getDecisionHistory, getMarketReview, runMarketReview, getStockNews } from '../services/api'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area, BarChart, Bar, ComposedChart, ReferenceLine, Cell, RadialBarChart, RadialBar } from 'recharts'
 import toast from 'react-hot-toast'
+import StockCodeInput from '../components/StockCodeInput'
 
 // ==================== Sentiment Gauge ====================
 function SentimentGauge({ score = 50, size = 140 }) {
@@ -86,54 +87,51 @@ function MarketReviewPanel({ review, loading, onRefresh, history, onSelectHistor
   const limitUp = review.limit_up || 0
   const limitDown = review.limit_down || 0
   const highestBoard = review.highest_board || 0
-  const flatCount = review.flat_count || Math.round((upCount + downCount) * 0.04)
+  const flatCount = review.flat_count || 0
 
-  // Market distribution data
-  const distributionData = [
-    { name: '涨停', value: limitUp, fill: '#DC2626' },
-    { name: '涨>5%', value: Math.round(upCount * 0.15), fill: '#EF4444' },
-    { name: '涨3-5%', value: Math.round(upCount * 0.2), fill: '#F87171' },
-    { name: '涨1-3%', value: Math.round(upCount * 0.35), fill: '#FCA5A5' },
-    { name: '涨0-1%', value: Math.round(upCount * 0.3), fill: '#FECACA' },
-    { name: '平盘', value: flatCount, fill: '#E5E7EB' },
-    { name: '跌0-1%', value: Math.round(downCount * 0.3), fill: '#BBF7D0' },
-    { name: '跌1-3%', value: Math.round(downCount * 0.35), fill: '#86EFAC' },
-    { name: '跌3-5%', value: Math.round(downCount * 0.2), fill: '#4ADE80' },
-    { name: '跌>5%', value: Math.round(downCount * 0.15), fill: '#22C55E' },
-    { name: '跌停', value: limitDown || Math.round(downCount * 0.01), fill: '#16A34A' },
-  ]
+  // 涨跌分布：直接使用实时快照统计出来的 9 档真实家数（后端 distribution 字段）
+  const distributionData = (Array.isArray(review.distribution) && review.distribution.length > 0)
+    ? review.distribution.map(d => ({ name: d.label, value: d.value || 0, fill: d.color || '#E5E7EB' }))
+    : [
+        { name: '涨停', value: 0, fill: '#DC2626' },
+        { name: '涨停~5%', value: 0, fill: '#EF4444' },
+        { name: '5%~1%', value: 0, fill: '#F87171' },
+        { name: '1%~0%', value: 0, fill: '#FCA5A5' },
+        { name: '平盘', value: 0, fill: '#D1D5DB' },
+        { name: '0%~-1%', value: 0, fill: '#86EFAC' },
+        { name: '-1%~-5%', value: 0, fill: '#4ADE80' },
+        { name: '-5%~跌停', value: 0, fill: '#22C55E' },
+        { name: '跌停', value: 0, fill: '#16A34A' },
+      ]
 
-  // Simulated index trend data (5 days) for mini charts
-  const generateIndexTrend = (baseVal, basePct) => {
-    const data = []
-    let val = baseVal ? baseVal * (1 - Math.abs(basePct || 0) * 0.01 * 3) : 3000
-    for (let i = 4; i >= 0; i--) {
-      val = val * (1 + (Math.random() - 0.48) * 0.015)
-      data.push({ day: `D-${i}`, value: +val.toFixed(2) })
-    }
-    if (baseVal) data[data.length - 1].value = baseVal
-    return data
-  }
-
+  // 三大指数近 5 个交易日真实收盘（后端 index_trend）
+  const fmtDay = (d) => (typeof d === 'string' && d.length === 8 ? `${d.slice(4, 6)}-${d.slice(6)}` : d)
+  const idxTrend = Array.isArray(review.index_trend) ? review.index_trend : []
   const indexTrends = {
-    sh: generateIndexTrend(review.index_sh, review.index_sh_pct),
-    sz: generateIndexTrend(review.index_sz, review.index_sz_pct),
-    cyb: generateIndexTrend(review.index_cyb, review.index_cyb_pct),
+    sh: idxTrend.map(d => ({ day: fmtDay(d.date), value: d.sh })),
+    sz: idxTrend.map(d => ({ day: fmtDay(d.date), value: d.sz })),
+    cyb: idxTrend.map(d => ({ day: fmtDay(d.date), value: d.cyb })),
   }
+  // 三个指数点位量级差别大（上证 3600 / 深证 11000 / 创业板 2500），
+  // 折线统一按「相对首日涨跌幅(%)」画，否则创业板会被压成一条平线。
+  const idxBase = idxTrend[0] || {}
+  const pctOf = (v, base) => (base ? +(((v - base) / base) * 100).toFixed(2) : 0)
+  const indexChartRows = idxTrend.map(d => ({
+    day: fmtDay(d.date),
+    sh: d.sh, sz: d.sz, cyb: d.cyb,
+    shPct: pctOf(d.sh, idxBase.sh),
+    szPct: pctOf(d.sz, idxBase.sz),
+    cybPct: pctOf(d.cyb, idxBase.cyb),
+  }))
 
   // Market breadth ratio
   const totalStocks = upCount + downCount + flatCount
   const upRatio = totalStocks > 0 ? ((upCount / totalStocks) * 100).toFixed(0) : 50
   const downRatio = totalStocks > 0 ? ((downCount / totalStocks) * 100).toFixed(0) : 50
 
-  // Volume simulated data (recent 5 days)
-  const volumeData = [
-    { day: 'D-4', value: 8500 + Math.random() * 3000 },
-    { day: 'D-3', value: 8500 + Math.random() * 3000 },
-    { day: 'D-2', value: 8500 + Math.random() * 3000 },
-    { day: 'D-1', value: 8500 + Math.random() * 3000 },
-    { day: '今日', value: 9000 + Math.random() * 4000 },
-  ].map(d => ({ ...d, value: +d.value.toFixed(0) }))
+  // 近 5 日两市成交额（亿元，后端 volume_trend）
+  const volumeData = (Array.isArray(review.volume_trend) ? review.volume_trend : [])
+    .map(d => ({ day: fmtDay(d.date), value: d.amount_yi || 0 }))
 
   return (
     <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
@@ -343,23 +341,19 @@ function MarketReviewPanel({ review, loading, onRefresh, history, onSelectHistor
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             {/* Index trend chart (larger) */}
             <div className="lg:col-span-2">
-              <p className="text-[9px] text-gray-400 uppercase tracking-wider font-medium mb-2">三大指数近期走势</p>
+              <p className="text-[9px] text-gray-400 uppercase tracking-wider font-medium mb-2">三大指数近期走势（相对首日 %）</p>
               <div className="h-[200px]">
                 <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={indexTrends.sh.map((d, i) => ({
-                    day: d.day,
-                    sh: d.value,
-                    sz: indexTrends.sz[i]?.value,
-                    cyb: indexTrends.cyb[i]?.value,
-                  }))} margin={{ top: 5, right: 10, left: -10, bottom: 5 }}>
+                  <ComposedChart data={indexChartRows} margin={{ top: 5, right: 10, left: -10, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#F3F4F6" />
                     <XAxis dataKey="day" tick={{ fontSize: 9, fill: '#9CA3AF' }} />
-                    <YAxis yAxisId="left" tick={{ fontSize: 9, fill: '#9CA3AF' }} domain={['auto', 'auto']} />
-                    <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 9, fill: '#9CA3AF' }} domain={['auto', 'auto']} />
-                    <Tooltip contentStyle={{ fontSize: 10, borderRadius: 8, border: '1px solid #E5E7EB' }} />
-                    <Line yAxisId="left" type="monotone" dataKey="sh" name="上证" stroke="#EF4444" strokeWidth={2} dot={{ r: 3 }} />
-                    <Line yAxisId="right" type="monotone" dataKey="sz" name="深证" stroke="#3B82F6" strokeWidth={2} dot={{ r: 3 }} />
-                    <Line yAxisId="right" type="monotone" dataKey="cyb" name="创业板" stroke="#F59E0B" strokeWidth={2} dot={{ r: 3 }} />
+                    <YAxis tick={{ fontSize: 9, fill: '#9CA3AF' }} domain={['auto', 'auto']} tickFormatter={v => `${v > 0 ? '+' : ''}${v}%`} />
+                    <ReferenceLine y={0} stroke="#D1D5DB" strokeDasharray="3 3" />
+                    <Tooltip contentStyle={{ fontSize: 10, borderRadius: 8, border: '1px solid #E5E7EB' }}
+                      formatter={(v, name, item) => [`${v > 0 ? '+' : ''}${v}%  (${Number(item?.payload?.[name === '上证' ? 'sh' : name === '深证' ? 'sz' : 'cyb'] || 0).toFixed(2)})`, name]} />
+                    <Line type="monotone" dataKey="shPct" name="上证" stroke="#EF4444" strokeWidth={2} dot={{ r: 3 }} />
+                    <Line type="monotone" dataKey="szPct" name="深证" stroke="#3B82F6" strokeWidth={2} dot={{ r: 3 }} />
+                    <Line type="monotone" dataKey="cybPct" name="创业板" stroke="#F59E0B" strokeWidth={2} dot={{ r: 3 }} />
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
@@ -856,7 +850,7 @@ export default function StockDecisionPage() {
 
   const handleAnalyze = async () => {
     if (!code.trim()) {
-      toast.error('请输入股票代码')
+      toast.error('请输入股票代码或名称，并从下拉列表中选择')
       return
     }
     setAnalyzing(true)
@@ -940,12 +934,11 @@ export default function StockDecisionPage() {
         <div className="flex items-center gap-3 mb-4">
           <div className="flex-1 relative">
             <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" />
-            <input
-              ref={inputRef}
+            <StockCodeInput
               value={code}
-              onChange={e => setCode(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && handleAnalyze()}
-              placeholder="输入股票代码，如 600519、000001、300750"
+              onChange={setCode}
+              onEnter={handleAnalyze}
+              placeholder="输入股票代码或名称，如 600519、贵州茅台"
               className="w-full pl-11 pr-4 py-3 bg-white border border-gray-200 rounded-xl text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:border-[#513CC8] focus:ring-2 focus:ring-[#513CC8]/10 transition shadow-sm"
             />
           </div>

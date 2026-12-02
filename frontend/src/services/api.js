@@ -12,12 +12,45 @@ api.interceptors.request.use(config => {
   return config
 })
 
+// 401 统一处理
+//
+// 历史 bug（"第一次登录闪一下就回登录页，第二次才登得进去"）：
+// 浏览器里存着过期 token 时打开站点，主界面会立刻并发十几个接口，全部 401；
+// 每个 401 都执行 removeItem(token) + location.href='/login'（整页刷新）。
+// 用户在这批请求还没回来时输入账号密码，登录成功刚写进 localStorage 的新 token，
+// 会被"迟到的旧 401"再次删掉并强制刷新 → 表现为闪一下、白输一次密码。
+// 第二次登录时旧请求已经派发完，才不会再被顶掉。
+//
+// 现在：
+//   1) 只处理"当前 token 失效"的 401（比对请求头 token 与 localStorage 当前 token），
+//      过期页面残留请求的 401 一律忽略，绝不碰新 token；
+//   2) 登录接口自身的 401（密码错）不触发登出/跳转，交给页面弹 toast；
+//   3) 同一时刻只跳转一次，用 replace 避免历史记录回退。
+let redirecting = false
+
 api.interceptors.response.use(
   res => res.data,
   err => {
-    if (err.response?.status === 401) {
-      localStorage.removeItem('token')
-      window.location.href = '/login'
+    const status = err.response?.status
+    const cfg = err.config || {}
+    const url = String(cfg.url || '')
+    const isLoginCall = cfg.method === 'post' && /\/login$/.test(url)
+
+    if (status === 401 && !isLoginCall) {
+      const sent = String(cfg.headers?.Authorization || '').replace(/^Bearer\s+/i, '')
+      const current = localStorage.getItem('token') || ''
+      const isCurrentTokenFailed = !!sent && !!current && sent === current
+      const noTokenAtAll = !sent && !current
+      if ((isCurrentTokenFailed || noTokenAtAll) && !redirecting) {
+        redirecting = true
+        localStorage.removeItem('token')
+        localStorage.removeItem('user')
+        // 同步 zustand 状态，避免跳转瞬间还渲染已登录界面
+        import('../store/useStore').then(({ default: useStore }) => {
+          try { useStore.getState().logout() } catch (e) { /* noop */ }
+          window.location.replace('/login')
+        }).catch(() => { window.location.replace('/login') })
+      }
     }
     return Promise.reject(err)
   }
@@ -37,6 +70,7 @@ export const getLimitUpBoard = (params) => api.get('/market/limit-up', { params 
 export const getDragonTiger = (params) => api.get('/market/dragon-tiger', { params })
 export const getBoardLadder = (params) => api.get('/market/board-ladder', { params })
 export const getStockQuote = (params) => api.get('/market/quote', { params })
+export const searchStock = (params) => api.get('/market/stock-search', { params })
 export const getKLine = (params) => api.get('/market/kline', { params })
 export const getSectorList = (params) => api.get('/market/sectors', { params })
 export const getTrendChart = (params) => api.get('/market/trend', { params })
@@ -63,6 +97,12 @@ export const getTsRealTimeStats = (params) => api.get('/market/ts-realtime-stats
 
 // 板块排行（同花顺行业/概念）
 export const getBoardRank = (params) => api.get('/market/board-rank', { params })
+
+// 大盘异动（上证指数分时 + 二级行业异动 + 异动详情）
+export const getIntradayAnomaly = (params) => api.get('/market/intraday-anomaly', { params })
+
+// 成交分析-近30日（成交额柱 + 上证指数折线 + 30日均额）
+export const getAmountTrend = (params) => api.get('/market/amount-trend', { params })
 
 // Watchlist
 export const getWatchlist = () => api.get('/watchlist')
@@ -160,10 +200,12 @@ export const getXiaofanCategories = () => api.get('/xiaofan/categories')
 export const createXiaofanCategory = (data) => api.post('/xiaofan/categories', data)
 export const updateXiaofanCategory = (id, data) => api.put(`/xiaofan/categories/${id}`, data)
 export const deleteXiaofanCategory = (id) => api.delete(`/xiaofan/categories/${id}`)
+export const reorderXiaofanCategories = (ids) => api.post('/xiaofan/categories/reorder', { ids })
 export const getXiaofanCategoryStocks = (id) => api.get(`/xiaofan/categories/${id}/stocks`)
 export const addXiaofanStock = (id, data) => api.post(`/xiaofan/categories/${id}/stocks`, data)
 export const batchAddXiaofanStocks = (id, data) => api.post(`/xiaofan/categories/${id}/stocks/batch`, data)
 export const removeXiaofanStock = (stockId) => api.delete(`/xiaofan/stocks/${stockId}`)
+export const reorderXiaofanStocks = (categoryId, ids) => api.post('/xiaofan/stocks/reorder', { category_id: categoryId, ids })
 
 // 数据服务 (Data Service - mootdx/tencent/akshare/cninfo/eastmoney)
 export const getDataQuote = (params) => api.get('/data/quote', { params })

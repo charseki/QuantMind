@@ -84,11 +84,13 @@ Endpoints:
 """
 
 import json
+import re
 import time
 import random
 import traceback
 import threading
 from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import urllib.request
@@ -137,6 +139,7 @@ CACHE_TTL = {
     'f10': 3600,         # F10 1小时
     'announce': 1800,    # 公告 30分钟
     'fund_flow': 60,     # 资金流 1分钟
+    'intraday': 90,      # 盘中分时（板块异动）90秒
     'northbound': 60,    # 北向资金 1分钟
     'datacenter': 300,   # 数据中心 5分钟
     'default': 300,      # 默认 5分钟
@@ -996,6 +999,272 @@ def fetch_board_index_hist(code, category, start_date, end_date):
     if rows:
         cache_set(key, rows)
     return rows
+
+
+# ===================== 大盘异动（指数分时 / 二级行业分时 / 盘中快讯） =====================
+
+_THS_TIME_HEADERS = {
+    "Referer": "https://q.10jqka.com.cn/",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+}
+
+
+def _now_cst():
+    """服务容器时区为 UTC，统一按北京时间判断交易日。"""
+    return datetime.utcnow() + timedelta(hours=8)
+
+
+def _fetch_index_daily_closes(code):
+    """腾讯日线收盘价：{YYYYMMDD: close}，用于历史分时计算昨收。"""
+    try:
+        j = req_lib.get(
+            f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,20,qfq",
+            timeout=10,
+        ).json()
+        node = (j.get("data") or {}).get(code) or {}
+        rows = node.get("day") or node.get("qfqday") or []
+        out = {}
+        for r in rows:
+            if len(r) >= 3:
+                out[str(r[0]).replace("-", "")] = float(r[2])
+        return out
+    except Exception:
+        return {}
+
+
+def fetch_index_minute(code="sh000001", date_str=""):
+    """指数分时（腾讯）：当日走 minute/query，历史日期走 day/query（最近 5 个交易日）。"""
+    code = str(code or "sh000001").strip().lower()
+    target = re.sub(r"\D", "", str(date_str or ""))
+    today = _now_cst().strftime("%Y%m%d")
+    key = f"index_minute_{code}_{target or 'last'}"
+    cache_cat = "realtime" if (not target or target == today) else "f10"
+    cached = cache_get(key, cache_cat)
+    if cached:
+        return cached
+
+    data = {"code": code, "name": "", "date": target, "pre_close": 0.0,
+            "price": 0.0, "pct": 0.0, "amount": 0.0, "points": []}
+    if not REQUESTS_AVAILABLE:
+        return data
+    try:
+        if target and target != today:
+            # 历史交易日：腾讯 day/query 返回最近 5 个交易日的逐分钟数据
+            j = req_lib.get(
+                f"https://web.ifzq.gtimg.cn/appstock/app/day/query?code={code}",
+                timeout=10,
+            ).json()
+            node = (j.get("data") or {}).get(code) or {}
+            qt = (node.get("qt") or {}).get(code) or []
+            days = node.get("data") or []
+            day_node = next((x for x in days if str(x.get("date") or "") == target), None)
+            if not day_node:
+                return data
+            raw = day_node.get("data") or []
+            data["name"] = str(qt[1]) if len(qt) > 1 else "上证指数"
+            closes = _fetch_index_daily_closes(code)
+            # 昨收取目标日前一个交易日的收盘价
+            prev_dates = sorted([d for d in closes if d < target])
+            pre = closes.get(prev_dates[-1], 0.0) if prev_dates else 0.0
+        else:
+            url = f"https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={code}"
+            j = req_lib.get(url, timeout=10).json()
+            node = (j.get("data") or {}).get(code) or {}
+            qt = (node.get("qt") or {}).get(code) or []
+            raw = (node.get("data") or {}).get("data") or []
+            if not qt:
+                return data
+            pre = _numf(qt[4] if len(qt) > 4 else 0)
+            data["name"] = str(qt[1]) if len(qt) > 1 else ""
+            data["date"] = str((node.get("data") or {}).get("date") or target or today)
+
+        pts = []
+        last_cum = 0.0
+        for row in raw:
+            p = str(row).split()
+            if len(p) < 4:
+                continue
+            try:
+                t = p[0]
+                px = float(p[1])
+                cum = float(p[2])
+                amt = float(p[3])
+            except Exception:
+                continue
+            vol = max(cum - last_cum, 0.0)
+            last_cum = cum
+            pts.append({
+                "t": t,
+                "price": round(px, 4),
+                "pct": round((px / pre - 1) * 100, 3) if pre else 0.0,
+                "vol": vol,
+                "amount": amt,
+            })
+        if pts:
+            data["points"] = pts
+            data["pre_close"] = round(pre, 4)
+            data["price"] = pts[-1]["price"]
+            data["pct"] = pts[-1]["pct"]
+            data["amount"] = pts[-1].get("amount", 0.0)
+    except Exception as e:
+        print(f"[DataService] index_minute error: {e}")
+    if data["points"]:
+        cache_set(key, data)
+    return data
+
+
+def fetch_board_minute_all(date_str=""):
+    """同花顺 90 个二级行业板块当日分时（价格序列），用于绘制/计算板块异动。
+
+    同花顺免费分时接口只提供最新交易日；历史日期返回空，由后端用当日板块日线
+    快照 + 历史快讯做降级标签，避免把当天数据错标到历史日期。
+    """
+    target = re.sub(r"\D", "", str(date_str or ""))
+    today = _now_cst().strftime("%Y%m%d")
+    if target and target != today:
+        return {"date": target, "items": [], "as_of": _now_cst().strftime("%Y-%m-%d %H:%M:%S")}
+
+    key = f"board_minute_all_{target or 'last'}"
+    cached = cache_get(key, "intraday")
+    if cached:
+        return cached
+
+    result = {"date": "", "items": [], "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+    boards = [b for b in fetch_board_lists() if b.get("category") == "industry"]
+    if not boards or not REQUESTS_AVAILABLE:
+        return result
+
+    def _one(b):
+        try:
+            code = str(b.get("code", "")).strip()
+            name = str(b.get("name", "")).strip()
+            if not code or not name:
+                return None
+            r = req_lib.get(
+                f"https://d.10jqka.com.cn/v6/time/bk_{code}/last.js",
+                headers=_THS_TIME_HEADERS, timeout=8,
+            )
+            text = r.text
+            m = re.search(r'"data":"(.*?)"', text, re.S)
+            pre_m = re.search(r'"pre":"([\d.]+)"', text)
+            date_m = re.search(r'"date":"(\d{8})"', text)
+            if not m or not pre_m:
+                return None
+            pre = float(pre_m.group(1))
+            if pre <= 0:
+                return None
+            times, prices = [], []
+            for row in m.group(1).split(";"):
+                p = row.split(",")
+                if len(p) < 2 or not p[0] or not p[1]:
+                    continue
+                try:
+                    times.append(p[0])
+                    prices.append(round(float(p[1]), 4))
+                except Exception:
+                    continue
+            if len(times) < 2:
+                return None
+            return {
+                "name": name,
+                "code": code,
+                "pre_close": round(pre, 4),
+                "date": date_m.group(1) if date_m else "",
+                "times": times,
+                "prices": prices,
+            }
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        items = [x for x in ex.map(_one, boards) if x]
+    if items:
+        dates = [x.get("date", "") for x in items if x.get("date")]
+        result["date"] = max(dates) if dates else ""
+        result["items"] = items
+        cache_set(key, result)
+    return result
+
+
+def fetch_news_intraday(date_str):
+    """盘中快讯（同花顺全球财经直播），支持历史交易日，仅保留 09:00–15:15。"""
+    target = re.sub(r"\D", "", str(date_str or "")) or _now_cst().strftime("%Y%m%d")
+    today = _now_cst().strftime("%Y%m%d")
+    key = f"news_intraday_{target}"
+    cache_cat = "news" if target == today else "f10"
+    cached = cache_get(key, cache_cat)
+    if cached:
+        return cached
+
+    result = {"items": [], "as_of": _now_cst().strftime("%Y-%m-%d %H:%M:%S")}
+    if not REQUESTS_AVAILABLE:
+        return result
+
+    def _page(n):
+        try:
+            r = req_lib.get(
+                "https://news.10jqka.com.cn/tapp/news/push/stock",
+                params={"page": str(n), "tag": "", "track": "website"},
+                headers={"User-Agent": _THS_TIME_HEADERS["User-Agent"]}, timeout=8,
+            )
+            return ((r.json() or {}).get("data") or {}).get("list") or []
+        except Exception:
+            return []
+
+    # 快讯按时间倒序分页。逐批抓取，直到越过目标日期（历史日期约需 100+ 页）。
+    pages = []
+    start, max_page = 1, 160
+    while start <= max_page:
+        batch = list(range(start, min(start + 20, max_page + 1)))
+        with ThreadPoolExecutor(max_workers=10) as ex:
+            got = list(ex.map(_page, batch))
+        pages.extend(got)
+        dates = []
+        for lst in got:
+            for raw in lst:
+                try:
+                    ts = int(raw.get("rtime", 0))
+                    dates.append((datetime.utcfromtimestamp(ts) + timedelta(hours=8)).strftime("%Y%m%d"))
+                except Exception:
+                    continue
+        if dates and min(dates) < target:
+            break
+        start += 20
+
+    seen = set()
+    items = []
+    for raw in [x for page in pages for x in page]:
+        try:
+            dt = datetime.utcfromtimestamp(int(raw.get("rtime", 0))) + timedelta(hours=8)
+        except Exception:
+            continue
+        if dt.strftime("%Y%m%d") != target:
+            continue
+        hm = dt.strftime("%H:%M")
+        if hm < "09:00" or hm > "15:15":
+            continue
+        title = re.sub(r"<[^>]+>", "", str(raw.get("title") or "")).strip()
+        content = re.sub(r"<[^>]+>", "", str(raw.get("digest") or "")).strip()
+        if not title:
+            continue
+        dedupe = f"{hm}|{title}"
+        if dedupe in seen:
+            continue
+        seen.add(dedupe)
+        items.append({
+            "time": hm,
+            "datetime": dt.strftime("%Y-%m-%d %H:%M:%S"),
+            "title": title,
+            "content": content,
+            "url": str(raw.get("url") or ""),
+        })
+
+    items.sort(key=lambda x: x["datetime"], reverse=True)
+    result["items"] = items[:200]
+    if items:
+        cache_set(key, result)
+    return result
 
 
 def fetch_stock_concepts(code: str):
@@ -2355,6 +2624,20 @@ class DataServiceHandler(BaseHTTPRequestHandler):
                     "code": code, "category": category,
                     "items": data, "count": len(data),
                 }})
+
+            # ===== 大盘异动 =====
+            elif path == '/index_minute':
+                code = params.get('code', ['sh000001'])[0]
+                data = fetch_index_minute(code, date_str)
+                self.send_json({"code": 0, "data": data})
+
+            elif path == '/board_minute_all':
+                data = fetch_board_minute_all(date_str)
+                self.send_json({"code": 0, "data": data})
+
+            elif path == '/news/intraday':
+                data = fetch_news_intraday(date_str)
+                self.send_json({"code": 0, "data": data})
 
             elif path == '/stock_concepts':
                 code = params.get('code', [''])[0]

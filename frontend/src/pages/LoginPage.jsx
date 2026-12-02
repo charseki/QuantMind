@@ -27,7 +27,13 @@ export default function LoginPage() {
         toast.error(res.message || '登录失败')
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || '登录失败，请检查用户名和密码')
+      // 后端已统一：任何认证失败都返回 401 + "用户名或密码不正确"。
+      // 前端不再按状态码/原因拼不同文案，避免提示层二次泄露账号是否存在。
+      const status = err.response?.status
+      const msg = status === 401
+        ? (err.response?.data?.message || '用户名或密码不正确')
+        : (err.response?.data?.message || '登录失败，请稍后重试')
+      toast.error(msg)
     }
     setLoading(false)
   }

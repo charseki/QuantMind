@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 	"quantmind/internal/model"
 	"quantmind/internal/repository"
 )
@@ -39,12 +40,27 @@ func getUserID(c *gin.Context) (uint, error) {
 	}
 }
 
+// isAdminRequest 当前登录账号是否管理员（JWT 里的 role）
+func isAdminRequest(c *gin.Context) bool {
+	role, ok := c.Get("role")
+	if !ok {
+		return false
+	}
+	s, _ := role.(string)
+	return s == "admin"
+}
+
 // GetXiaofanCategories - 获取所有分类（含股票列表）
+// 分类与个股是全局共享数据：所有账号看到同一份，只有管理员能删除。
 func (h *Handler) GetXiaofanCategories(c *gin.Context) {
 	log.Printf("[Xiaofan] GetXiaofanCategories called")
 
 	var categories []model.XiaofanCategory
-	result := repository.DB.Preload("Stocks").Order("sort_order ASC, id ASC").Find(&categories)
+	result := repository.DB.
+		Preload("Stocks", func(db *gorm.DB) *gorm.DB {
+			return db.Order("sort_order ASC, id ASC")
+		}).
+		Order("sort_order ASC, id ASC").Find(&categories)
 	if result.Error != nil {
 		log.Printf("[Xiaofan] ERROR: GetCategories DB query failed: %v", result.Error)
 		c.JSON(http.StatusInternalServerError, gin.H{"code": -1, "error": fmt.Sprintf("获取分类失败: %v", result.Error)})
@@ -57,6 +73,11 @@ func (h *Handler) GetXiaofanCategories(c *gin.Context) {
 
 // CreateXiaofanCategory - 创建分类
 func (h *Handler) CreateXiaofanCategory(c *gin.Context) {
+	if !isAdminRequest(c) {
+		c.JSON(http.StatusForbidden, gin.H{"code": -1, "error": "仅管理员可新建分类"})
+		return
+	}
+
 	log.Printf("[Xiaofan] CreateXiaofanCategory called")
 
 	var req struct {
@@ -98,6 +119,11 @@ func (h *Handler) CreateXiaofanCategory(c *gin.Context) {
 
 // UpdateXiaofanCategory - 更新分类
 func (h *Handler) UpdateXiaofanCategory(c *gin.Context) {
+	if !isAdminRequest(c) {
+		c.JSON(http.StatusForbidden, gin.H{"code": -1, "error": "仅管理员可修改分类"})
+		return
+	}
+
 	log.Printf("[Xiaofan] UpdateXiaofanCategory called, param id=%s", c.Param("id"))
 
 	id, err := strconv.Atoi(c.Param("id"))
@@ -145,6 +171,11 @@ func (h *Handler) UpdateXiaofanCategory(c *gin.Context) {
 func (h *Handler) DeleteXiaofanCategory(c *gin.Context) {
 	log.Printf("[Xiaofan] DeleteXiaofanCategory called, param id=%s", c.Param("id"))
 
+	if !isAdminRequest(c) {
+		c.JSON(http.StatusForbidden, gin.H{"code": -1, "error": "仅管理员可删除分类"})
+		return
+	}
+
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": -1, "error": "无效ID"})
@@ -170,6 +201,11 @@ func (h *Handler) DeleteXiaofanCategory(c *gin.Context) {
 
 // AddXiaofanStock - 添加股票到分类
 func (h *Handler) AddXiaofanStock(c *gin.Context) {
+	if !isAdminRequest(c) {
+		c.JSON(http.StatusForbidden, gin.H{"code": -1, "error": "仅管理员可添加个股"})
+		return
+	}
+
 	log.Printf("[Xiaofan] AddXiaofanStock called, param id=%s", c.Param("id"))
 
 	categoryID, err := strconv.Atoi(c.Param("id"))
@@ -228,6 +264,11 @@ func (h *Handler) AddXiaofanStock(c *gin.Context) {
 func (h *Handler) RemoveXiaofanStock(c *gin.Context) {
 	log.Printf("[Xiaofan] RemoveXiaofanStock called, param stockId=%s", c.Param("stockId"))
 
+	if !isAdminRequest(c) {
+		c.JSON(http.StatusForbidden, gin.H{"code": -1, "error": "仅管理员可移除个股"})
+		return
+	}
+
 	stockID, err := strconv.Atoi(c.Param("stockId"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": -1, "error": "无效ID"})
@@ -267,6 +308,11 @@ func (h *Handler) GetXiaofanCategoryStocks(c *gin.Context) {
 
 // BatchAddXiaofanStocks - 批量添加股票
 func (h *Handler) BatchAddXiaofanStocks(c *gin.Context) {
+	if !isAdminRequest(c) {
+		c.JSON(http.StatusForbidden, gin.H{"code": -1, "error": "仅管理员可批量添加个股"})
+		return
+	}
+
 	log.Printf("[Xiaofan] BatchAddXiaofanStocks called, param id=%s", c.Param("id"))
 
 	categoryID, err := strconv.Atoi(c.Param("id"))
@@ -479,4 +525,53 @@ func SeedXiaofanPresets() {
 	}
 
 	log.Println("[Xiaofan Seed] 预置数据完成！共 7 个分类，48 只股票")
+}
+
+// ==================== 拖拽排序 ====================
+
+// ReorderXiaofanCategories 按前端拖拽后的顺序重写分类 sort_order。
+// body: {"ids":[3,1,2]}
+func (h *Handler) ReorderXiaofanCategories(c *gin.Context) {
+	if !isAdminRequest(c) {
+		c.JSON(http.StatusForbidden, gin.H{"code": -1, "error": "仅管理员可调整分类顺序"})
+		return
+	}
+
+	var req struct {
+		IDs []uint `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.IDs) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": -1, "error": "参数错误：需要 ids 数组"})
+		return
+	}
+	for i, id := range req.IDs {
+		repository.DB.Model(&model.XiaofanCategory{}).Where("id = ?", id).Update("sort_order", i+1)
+	}
+	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "排序已保存"})
+}
+
+// ReorderXiaofanStocks 按前端拖拽后的顺序重写某一分类下个股的 sort_order。
+// body: {"category_id":5,"ids":[11,12,13]}（category_id 可省略，按 ids 更新）
+func (h *Handler) ReorderXiaofanStocks(c *gin.Context) {
+	if !isAdminRequest(c) {
+		c.JSON(http.StatusForbidden, gin.H{"code": -1, "error": "仅管理员可调整个股顺序"})
+		return
+	}
+
+	var req struct {
+		CategoryID uint   `json:"category_id"`
+		IDs        []uint `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.IDs) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": -1, "error": "参数错误：需要 ids 数组"})
+		return
+	}
+	for i, id := range req.IDs {
+		q := repository.DB.Model(&model.XiaofanStock{}).Where("id = ?", id)
+		if req.CategoryID > 0 {
+			q = q.Where("category_id = ?", req.CategoryID)
+		}
+		q.Update("sort_order", i+1)
+	}
+	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "排序已保存"})
 }

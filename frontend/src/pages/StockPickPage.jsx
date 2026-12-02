@@ -2,12 +2,15 @@ import { useState, useEffect, useCallback } from 'react'
 import { listStockPicks, createStockPick, updateStockPick, deleteStockPick } from '../services/api'
 import { Plus, Trash2, RefreshCw, Megaphone, Edit3, X, Target, Eye, TrendingUp, Calendar, Check } from 'lucide-react'
 import toast from 'react-hot-toast'
+import useEscapeClose from '../hooks/useEscapeClose'
+import StockCodeInput from '../components/StockCodeInput'
 
 export default function StockPickPage() {
   const [picks, setPicks] = useState([])
   const [loading, setLoading] = useState(true)
   const [filterDate, setFilterDate] = useState(new Date().toISOString().slice(0, 10))
   const [showForm, setShowForm] = useState(false)
+  useEscapeClose(() => setShowForm(false), showForm)
   const [editing, setEditing] = useState(null)
   const [form, setForm] = useState({
     code: '', name: '', attention_low: '', attention_high: '',
@@ -47,7 +50,7 @@ export default function StockPickPage() {
   }
 
   const handleSave = async () => {
-    if (!form.code) { toast.error('请输入股票代码'); return }
+    if (!form.code) { toast.error('请输入股票代码或名称，并从下拉列表中选择'); return }
     const payload = {
       ...form,
       attention_low: parseFloat(form.attention_low) || 0,
@@ -221,8 +224,9 @@ export default function StockPickPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs text-gray-500 font-medium mb-1 block">股票代码 *</label>
-                  <input type="text" value={form.code} onChange={e => setForm({...form, code: e.target.value})}
-                    placeholder="如 600519"
+                  <StockCodeInput value={form.code} onChange={v => setForm(prev => ({ ...prev, code: v }))}
+                    onPick={it => setForm(prev => ({ ...prev, code: it.code, name: it.name }))}
+                    placeholder="代码或名称"
                     className="w-full px-3 py-2.5 rounded-xl border border-gray-200 text-sm focus:outline-none focus:border-[#513CC8] focus:ring-2 focus:ring-[#513CC8]/10" />
                 </div>
                 <div>

@@ -669,6 +669,11 @@ func ensureLimitListData(tradeDate string, refresh bool) string {
 		return tradeDate // Already have data for this date
 	}
 
+	// Priority 0: AkShare 微服务（同花顺涨停池/跌停池/炸板池）——本机稳定、不限频
+	if fetchAndSaveLimitListAk(tradeDate) {
+		return tradeDate
+	}
+
 	// Priority 1: Try limit_list_ths (同花顺) - higher rate limit (500/min), richer data
 	if fetchAndSaveLimitListThs(tradeDate) {
 		return tradeDate
@@ -2174,4 +2179,111 @@ func (h *Handler) GetTsRealTimeStats(c *gin.Context) {
 		"brokens":      brokens,
 		"board_ladder": gin.H{"ladder": ladderMap, "max_board": highestBoard},
 	})
+}
+
+// ==================== AkShare 兜底：涨跌停池 ====================
+
+// fetchAndSaveLimitListAk 用 akshare 微服务的 /limit_up、/limit_down、/broken_board
+// 补齐 ts_limit_lists（Tushare limit_list_ths / limit_list_d 限频或不可用时）。
+// 同花顺涨停池自带 limit_times（连板数）、first_time / last_time / open_times，
+// 足够支撑 涨停榜、涨跌停统计、连板天梯 三个接口。
+func fetchAndSaveLimitListAk(tradeDate string) bool {
+	type akStock struct {
+		Code          string  `json:"code"`
+		Name          string  `json:"name"`
+		PctChg        float64 `json:"pct_chg"`
+		Close         float64 `json:"close"`
+		Amount        float64 `json:"amount"`
+		TurnoverRatio float64 `json:"turnover_ratio"`
+		LimitTimes    int     `json:"limit_times"`
+		FirstTime     string  `json:"first_time"`
+		LastTime      string  `json:"last_time"`
+		OpenTimes     int     `json:"open_times"`
+		Industry      string  `json:"industry"`
+		Tag           string  `json:"tag"`
+		Status        string  `json:"status"`
+	}
+	type akResp struct {
+		Stocks []akStock `json:"stocks"`
+		Count  int       `json:"count"`
+	}
+
+	allItems := make([]TsLimitList, 0, 200)
+	sources := []struct {
+		path  string
+		limit string
+	}{
+		{"/limit_up", "U"},
+		{"/limit_down", "D"},
+		{"/broken_board", "Z"},
+	}
+
+	for _, s := range sources {
+		var resp akResp
+		if err := akFetchData(s.path, map[string]string{"date": tradeDate}, &resp); err != nil {
+			log.Printf("[TsLimitList] ak %s(%s) 失败: %v", s.path, tradeDate, err)
+			continue
+		}
+		for _, st := range resp.Stocks {
+			if st.Code == "" || st.Name == "" {
+				continue
+			}
+			allItems = append(allItems, TsLimitList{
+				TradeDate:     tradeDate,
+				TsCode:        akCodeToTsCode(st.Code),
+				Industry:      st.Industry,
+				Name:          st.Name,
+				Close:         st.Close,
+				PctChg:        st.PctChg,
+				Amount:        st.Amount,
+				TurnoverRatio: st.TurnoverRatio,
+				FirstTime:     st.FirstTime,
+				LastTime:      st.LastTime,
+				OpenTimes:     st.OpenTimes,
+				LimitTimes:    st.LimitTimes,
+				Limit:         s.limit,
+				Tag:           st.Tag,
+				Status:        st.Status,
+				DataSource:    "akshare",
+			})
+		}
+	}
+
+	if len(allItems) == 0 {
+		log.Printf("[TsLimitList] ak 无数据 %s", tradeDate)
+		return false
+	}
+
+	tx := repository.DB.Begin()
+	if tx.Error != nil {
+		return false
+	}
+	tx.Where("trade_date = ?", tradeDate).Delete(&TsLimitList{})
+	if err := tx.CreateInBatches(&allItems, 100).Error; err != nil {
+		tx.Rollback()
+		log.Printf("[TsLimitList] ak 批量写入失败 %s: %v", tradeDate, err)
+		return false
+	}
+	if err := tx.Commit().Error; err != nil {
+		return false
+	}
+	log.Printf("[TsLimitList] ak 写入 %d 条 %s", len(allItems), tradeDate)
+	return true
+}
+
+// akCodeToTsCode 600519 -> 600519.SH / 000001 -> 000001.SZ / 830799 -> 830799.BJ
+func akCodeToTsCode(code string) string {
+	code = strings.TrimSpace(code)
+	if strings.Contains(code, ".") {
+		return code
+	}
+	switch {
+	case strings.HasPrefix(code, "6"):
+		return code + ".SH"
+	case strings.HasPrefix(code, "0"), strings.HasPrefix(code, "3"):
+		return code + ".SZ"
+	case strings.HasPrefix(code, "4"), strings.HasPrefix(code, "8"), strings.HasPrefix(code, "9"):
+		return code + ".BJ"
+	}
+	return code
 }

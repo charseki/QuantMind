@@ -5,6 +5,7 @@ import {
   Clock, BarChart3, Shield, Zap, Users, Activity, History, X
 } from 'lucide-react'
 import toast from 'react-hot-toast'
+import StockCodeInput from '../components/StockCodeInput'
 
 // ==================== 65位投资大师数据 ====================
 const MASTERS = [
@@ -538,7 +539,7 @@ export default function MasterJudgePage() {
 
   const runAnalysis = async () => {
     const code = stockCode.replace(/\D/g, '')
-    if (!code || code.length !== 6) { toast.error('请输入6位股票代码'); return }
+    if (!code || code.length !== 6) { toast.error('请输入股票代码或名称，并从下拉列表中选择'); return }
 
     setAnalyzing(true); setProgress(0); setTimeline([]); setVerdicts({}); setResult(null); setCurrentStep(0)
     const analysisSteps = [
@@ -620,9 +621,8 @@ export default function MasterJudgePage() {
           <div className="flex items-center justify-center gap-2 mb-4">
             <div className="relative">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-              <input type="text" value={stockCode} onChange={e => setStockCode(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && runAnalysis()}
-                placeholder="输入6位股票代码"
+              <StockCodeInput value={stockCode} onChange={setStockCode} onEnter={runAnalysis}
+                placeholder="代码或名称"
                 className="pl-9 pr-4 py-2.5 text-sm border border-gray-200 rounded-xl focus:border-[#513CC8] focus:ring-2 focus:ring-[#513CC8]/20 focus:outline-none w-48 md:w-56" />
             </div>
             <button onClick={runAnalysis}

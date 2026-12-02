@@ -471,6 +471,14 @@ func fetchMajorIndicesRobust() []gin.H {
 		return indices
 	}
 
+	// Method 3: 腾讯实时（东财 push2 从这台机器时通时不通，必须留兜底，
+	// 否则大盘复盘的三条指数会被存成 0）
+	indices = fetchTencentIndices()
+	if len(indices) > 0 {
+		log.Printf("[Indices] Got %d indices from tencent fallback", len(indices))
+		return indices
+	}
+
 	log.Printf("[Indices] WARNING: All index fetches failed")
 	return []gin.H{}
 }

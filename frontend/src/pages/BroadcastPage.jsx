@@ -5,6 +5,9 @@ import {
   DollarSign, PieChart, BarChart3, FileText, Shield, Layers, Activity,
   ChevronRight, ChevronDown, X, Loader2
 } from 'lucide-react'
+import useEscapeClose from '../hooks/useEscapeClose'
+import StockCodeInput from '../components/StockCodeInput'
+import toast from 'react-hot-toast'
 
 // ==================== Scrolling Ticker Component ====================
 function ScrollingTicker({ items, speed = 30 }) {
@@ -332,6 +335,7 @@ function FinancialBroadcastTab() {
   const [loading, setLoading] = useState(false)
   const [suggestions, setSuggestions] = useState([])
   const [showSuggestions, setShowSuggestions] = useState(false)
+  useEscapeClose(() => setShowSuggestions(false), showSuggestions)
   const searchTimeoutRef = useRef(null)
 
   const categories = [
@@ -395,7 +399,10 @@ function FinancialBroadcastTab() {
 
   const handleSearch = (e) => {
     e.preventDefault()
-    if (!currentCat.needsCode) {
+    if (currentCat.needsCode) {
+      if (!tsCode) { toast.error('请先输入股票代码或名称，并从下拉列表中选择'); return }
+      fetchData()
+    } else {
       setKeyword(searchInput)
     }
     setShowSuggestions(false)
@@ -434,28 +441,44 @@ function FinancialBroadcastTab() {
         </div>
         <form onSubmit={handleSearch} className="relative flex items-center gap-2">
           <div className="relative">
-            <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
-            <input type="text" value={searchInput} onChange={e => handleInputChange(e.target.value)}
-              onFocus={() => suggestions.length > 0 && setShowSuggestions(true)}
-              onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
-              placeholder={currentCat?.needsCode ? "输入股票代码/名称..." : "搜索代码..."} 
-              className="pl-8 pr-3 py-1.5 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-400 w-44" />
-            {searchInput && (
-              <button type="button" onClick={() => { setSearchInput(''); setKeyword(''); setTsCode('') }}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
-                <X size={12} />
-              </button>
-            )}
-            {/* Suggestions dropdown */}
-            {showSuggestions && suggestions.length > 0 && (
-              <div className="absolute top-full left-0 mt-1 w-56 bg-white border border-gray-200 rounded-lg shadow-lg z-50 max-h-48 overflow-y-auto">
-                {suggestions.map((s, idx) => (
-                  <button key={idx} type="button" onClick={() => selectStock(s)}
-                    className="w-full text-left px-3 py-2 text-xs hover:bg-indigo-50 flex items-center justify-between">
-                    <span><span className="font-medium">{s.name}</span> <span className="text-gray-400">{s.code}</span></span>
-                    <span className="text-gray-400">{s.industry}</span>
+            {currentCat?.needsCode ? (
+              // 需要指定个股的类目：统一走「代码 / 名称」输入框，未解析出唯一股票不允许查询
+              <div className="relative">
+                <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 z-10" />
+                <StockCodeInput
+                  value={tsCode}
+                  onChange={code => { setTsCode(code); if (!code) { setSearchInput(''); setKeyword('') } }}
+                  onPick={s => { setSearchInput(`${s.name}(${s.code})`); setKeyword(s.name) }}
+                  onEnter={code => { if (code) fetchData() }}
+                  placeholder="输入股票代码或名称"
+                  className="pl-8 pr-3 py-1.5 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-400 w-48"
+                />
+              </div>
+            ) : (
+              <div className="relative">
+                <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+                <input type="text" value={searchInput} onChange={e => handleInputChange(e.target.value)}
+                  onFocus={() => suggestions.length > 0 && setShowSuggestions(true)}
+                  onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
+                  placeholder="搜索代码/名称..."
+                  className="pl-8 pr-3 py-1.5 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-400 w-44" />
+                {searchInput && (
+                  <button type="button" onClick={() => { setSearchInput(''); setKeyword('') }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
+                    <X size={12} />
                   </button>
-                ))}
+                )}
+                {showSuggestions && suggestions.length > 0 && (
+                  <div className="absolute top-full left-0 mt-1 w-56 bg-white border border-gray-200 rounded-lg shadow-lg z-50 max-h-48 overflow-y-auto">
+                    {suggestions.map((s, idx) => (
+                      <button key={idx} type="button" onClick={() => selectStock(s)}
+                        className="w-full text-left px-3 py-2 text-xs hover:bg-indigo-50 flex items-center justify-between">
+                        <span><span className="font-medium">{s.name}</span> <span className="text-gray-400">{s.code}</span></span>
+                        <span className="text-gray-400">{s.industry}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>

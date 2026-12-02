@@ -2,10 +2,12 @@ import { useState, useEffect } from 'react'
 import { listUsers, createUser, updateUser, deleteUser } from '../services/api'
 import { Users, Plus, Edit3, Trash2, Save, X, Shield, User } from 'lucide-react'
 import toast from 'react-hot-toast'
+import useEscapeClose from '../hooks/useEscapeClose'
 
 export default function UsersPage() {
   const [users, setUsers] = useState([])
   const [showForm, setShowForm] = useState(false)
+  useEscapeClose(() => setShowForm(false), showForm)
   const [editing, setEditing] = useState(null)
   const [form, setForm] = useState({ username: '', password: '', display_name: '', email: '', role: 'user', is_active: true })
 

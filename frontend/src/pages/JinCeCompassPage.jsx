@@ -7,6 +7,8 @@ import {
   RefreshCw, Settings, Layers, Radio, BookOpen, Gavel, Landmark, History
 } from 'lucide-react'
 import toast from 'react-hot-toast'
+import useEscapeClose from '../hooks/useEscapeClose'
+import StockCodeInput from '../components/StockCodeInput'
 
 // ==================== 金策罗盘 V2 - White Theme ====================
 export default function JinCeCompassPage() {
@@ -69,7 +71,7 @@ export default function JinCeCompassPage() {
   }, [period])
 
   const handleAnalyze = useCallback(async () => {
-    if (!code.trim()) { toast.error('请输入股票代码'); return }
+    if (!code.trim()) { toast.error('请输入股票代码或名称，并从下拉列表中选择'); return }
     setLoading(true)
     setResult(null)
     setPipelineStep(0)
@@ -119,7 +121,7 @@ export default function JinCeCompassPage() {
   }, [code, stockName, mode, selectedStrategies, period, dataSource, fetchKline])
 
   const handleEvolution = useCallback(async () => {
-    if (!code.trim()) { toast.error('请输入股票代码'); return }
+    if (!code.trim()) { toast.error('请输入股票代码或名称，并从下拉列表中选择'); return }
     setEvolving(true)
     setEvolutionResult(null)
     addLog('system', '策略进化启动...')
@@ -251,14 +253,16 @@ function HistoryCard({ record, onClick }) {
 // ==================== Control Bar ====================
 function ControlBar({ code, setCode, stockName, setStockName, period, setPeriod, dataSource, setDataSource, mode, setMode, strategies, selectedStrategies, setSelectedStrategies, loading, onAnalyze, evolving, onEvolve, activeView }) {
   const [showStrats, setShowStrats] = useState(false)
+  useEscapeClose(() => setShowStrats(false), showStrats)
   return (
     <div className="bg-white rounded-xl border border-gray-200 p-3 shadow-sm">
       <div className="flex flex-wrap gap-3 items-end">
         <div className="flex-1 min-w-[180px]">
           <label className="text-[10px] text-gray-500 mb-1 block">股票代码</label>
           <div className="flex gap-2">
-            <input type="text" value={code} onChange={e => setCode(e.target.value)}
-              placeholder="600519" onKeyDown={e => e.key === 'Enter' && onAnalyze()}
+            <StockCodeInput value={code} onChange={setCode} onEnter={onAnalyze}
+              onPick={it => setStockName(it.name)}
+              placeholder="代码或名称"
               className="flex-1 px-3 py-1.5 rounded-lg bg-gray-50 border border-gray-200 text-gray-800 text-sm placeholder-gray-400 focus:border-[#513CC8] focus:ring-2 focus:ring-[#513CC8]/20 outline-none" />
             <input type="text" value={stockName} onChange={e => setStockName(e.target.value)}
               placeholder="名称"

@@ -277,14 +277,21 @@ func compassFetchKlines(code, period, dataSource string) ([]map[string]interface
 		log.Printf("[金策罗盘] AkShare获取失败: %v, 尝试东方财富", err)
 	}
 
-	// Fallback: eastmoney historical API
+	// Fallback: eastmoney historical API（本机已不可达，保留在腾讯之前仅作历史兼容）
 	klines, err := compassFetchFromEastmoney(code, period)
 	if err == nil && len(klines) > 0 {
 		return klines, "eastmoney", nil
 	}
-	log.Printf("[金策罗盘] 东方财富获取失败: %v", err)
+	log.Printf("[金策罗盘] 东方财富获取失败: %v, 尝试腾讯财经", err)
 
-	return nil, "", fmt.Errorf("所有数据源均获取失败")
+	// Fallback: 腾讯财经 K 线（本机唯一稳定源）
+	klines, tcErr := tcFetchKline(code, period, 160)
+	if tcErr == nil && len(klines) > 0 {
+		return klines, "tencent", nil
+	}
+	log.Printf("[金策罗盘] 腾讯财经获取失败: %v", tcErr)
+
+	return nil, "", fmt.Errorf("所有数据源均获取失败: %v", tcErr)
 }
 
 func compassFetchFromAkShare(akURL, code, freq string) ([]map[string]interface{}, error) {

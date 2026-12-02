@@ -28,10 +28,10 @@ var screeningMutex sync.Mutex
 var lastScreeningTime time.Time
 
 // StartAIStockPickScheduler starts the screening scheduler
-// Runs at 13:30, 14:30, 15:30 China time on trading days
+// 只在交易日的 13:30 / 14:30 / 15:30 自动运行；其余时间只能由页面「立即筛选」触发。
 func StartAIStockPickScheduler() {
 	go func() {
-		log.Println("[隔夜套利] 定时筛选调度器已启动 - 交易日13:30/14:30/15:30自动运行")
+		log.Println("[隔夜套利] 定时筛选调度器已启动 - 交易日13:30/14:30/15:30自动运行，其余时间仅手动触发")
 
 		// Check every minute if it's time to run
 		ticker := time.NewTicker(1 * time.Minute)
@@ -49,33 +49,69 @@ func StartAIStockPickScheduler() {
 			hour := now.Hour()
 			minute := now.Minute()
 
-			// Run at 13:30, 14:30, 15:30 (±2 minute window)
-			shouldRun := false
-			if (hour == 13 && minute >= 30 && minute <= 32) ||
-				(hour == 14 && minute >= 30 && minute <= 32) ||
-				(hour == 15 && minute >= 30 && minute <= 32) {
-				shouldRun = true
+			// 只在这三个时间点（±1 分钟窗口）触发，其余时间不自动跑
+			slot := (hour == 13 || hour == 14 || hour == 15) && minute == 30
+			if !slot {
+				continue
 			}
 
-			if shouldRun {
-				// Check if already run recently (within 50 minutes)
-				if time.Since(lastScreeningTime) > 50*time.Minute {
-					tradeDate := now.Format("20060102")
-					log.Printf("[隔夜套利] 定时触发筛选 %s %02d:%02d", tradeDate, hour, minute)
-					go runAIStockScreening(tradeDate)
-				}
+			// 节假日兜底：腾讯指数的行情日期不是今天就说明今天不是交易日
+			if !isTradingDayNow() {
+				continue
+			}
+
+			// Check if already run recently (within 50 minutes)
+			if time.Since(lastScreeningTime) > 50*time.Minute {
+				tradeDate := now.Format("20060102")
+				log.Printf("[隔夜套利] 定时触发筛选 %s %02d:%02d", tradeDate, hour, minute)
+				go runAIStockScreening(tradeDate, false)
 			}
 		}
 	}()
 }
 
-// runAIStockScreening executes the 8-step screening process with REAL data only
-func runAIStockScreening(tradeDate string) {
-	screeningMutex.Lock()
+// isTradingDayNow 用腾讯指数行情日期判断今天是否交易日（周末/节假日行情日期会停在上一交易日）。
+func isTradingDayNow() bool {
+	body, err := tcGet("http://qt.gtimg.cn/q=sh000001")
+	if err != nil {
+		return true // 判断不了就不拦，避免节假日外误杀
+	}
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	today := time.Now().In(loc).Format("20060102")
+	for _, line := range strings.Split(string(body), ";") {
+		s := strings.TrimSpace(line)
+		if !strings.HasPrefix(s, "v_") {
+			continue
+		}
+		eq := strings.Index(s, "=")
+		if eq < 0 {
+			continue
+		}
+		f := strings.Split(strings.Trim(s[eq+1:], "\""), "~")
+		if len(f) > 30 && strings.HasPrefix(f[30], today) {
+			return true
+		}
+		return false
+	}
+	return true
+}
+
+// runAIStockScreening executes the 8-step screening process with REAL data only.
+// force=true 时跳过节流（页面「立即筛选」手动触发用）。
+func runAIStockScreening(tradeDate string, force bool) {
+	// 手动触发时不排队：上一次还在跑就直接忽略，避免连点生成多个批次
+	if force {
+		if !screeningMutex.TryLock() {
+			log.Printf("[隔夜套利] 跳过 - 上一次筛选仍在运行")
+			return
+		}
+	} else {
+		screeningMutex.Lock()
+	}
 	defer screeningMutex.Unlock()
 
 	// Prevent running too frequently (minimum 30 min gap)
-	if time.Since(lastScreeningTime) < 30*time.Minute {
+	if !force && time.Since(lastScreeningTime) < 30*time.Minute {
 		log.Printf("[隔夜套利] 跳过 - 距上次运行仅 %s", time.Since(lastScreeningTime))
 		return
 	}
@@ -98,25 +134,31 @@ func runAIStockScreening(tradeDate string) {
 	}
 	repository.DB.Create(&batch)
 
-	// ========== Step 0: Fetch real market data (3-level fallback) ==========
+	// ========== Step 0: Fetch real market data (4-level fallback) ==========
 	var dataSource string
 	allStocks, err := fetchRealTimeStocks()
 	if err != nil || len(allStocks) == 0 {
-		log.Printf("[隔夜套利] 数据源1(AkShare)失败: %v, 尝试Eastmoney实时接口...", err)
-		allStocks, err = fetchFromEastmoneyDaily(tradeDate)
+		log.Printf("[隔夜套利] 数据源1(AkShare)失败: %v, 尝试腾讯批量行情...", err)
+		allStocks, err = tcFetchFullMarketStocks()
 		if err != nil || len(allStocks) == 0 {
-			log.Printf("[隔夜套利] 数据源2(Eastmoney push2实时)失败: %v, 尝试Eastmoney历史接口...", err)
-			allStocks, err = fetchFromEastmoneyHistorical(tradeDate)
+			log.Printf("[隔夜套利] 数据源2(腾讯批量)失败: %v, 尝试Eastmoney实时接口...", err)
+			allStocks, err = fetchFromEastmoneyDaily(tradeDate)
 			if err != nil || len(allStocks) == 0 {
-				log.Printf("[隔夜套利] 所有数据源均失败，本次筛选终止")
-				batch.Status = "failed"
-				batch.ErrorMsg = fmt.Sprintf("三个数据源均不可用: %v", err)
-				repository.DB.Save(&batch)
-				return
+				log.Printf("[隔夜套利] 数据源3(Eastmoney push2实时)失败: %v, 尝试Eastmoney历史接口...", err)
+				allStocks, err = fetchFromEastmoneyHistorical(tradeDate)
+				if err != nil || len(allStocks) == 0 {
+					log.Printf("[隔夜套利] 所有数据源均失败，本次筛选终止")
+					batch.Status = "failed"
+					batch.ErrorMsg = fmt.Sprintf("四个数据源均不可用(AkShare/腾讯/Eastmoney实时/历史): %v", err)
+					repository.DB.Save(&batch)
+					return
+				}
+				dataSource = "Eastmoney历史数据"
+			} else {
+				dataSource = "Eastmoney实时数据"
 			}
-			dataSource = "Eastmoney历史数据"
 		} else {
-			dataSource = "Eastmoney实时数据"
+			dataSource = "腾讯实时数据"
 		}
 	} else {
 		dataSource = "AkShare实时数据"
@@ -527,11 +569,13 @@ func filterByPctChange(stocks []dailyStock, minPct, maxPct float64) []dailyStock
 func filterByRecentLimitUp(stocks []dailyStock, tradeDate string) []dailyStock {
 	// Try to get recent limit-up stocks from multiple sources
 	limitUpCodes := fetchRecentLimitUpCodes(tradeDate)
+	coverageDays := limitUpHistoryDays(tradeDate)
 
-	if len(limitUpCodes) == 0 {
-		// If no limit-up data available, use a relaxed filter:
-		// Only pass stocks with higher volume ratio (indicates recent activity)
-		log.Println("[隔夜套利] 无法获取涨停历史，使用量比>1.5作为替代条件")
+	// 涨停历史覆盖不足时（例如库里只有 5 个交易日的数据，而规则要求"近20日"），
+	// 直接用涨停池过滤会把绝大多数候选股误杀 —— 这是数据缺口，不是真的没涨停。
+	// 沿用原有的"量比>1.5"替代口径，并把原因写进日志。
+	if len(limitUpCodes) == 0 || coverageDays < 10 {
+		log.Printf("[隔夜套利] 涨停历史覆盖不足(覆盖%d个交易日/%d只涨停)，使用量比>1.5作为替代条件", coverageDays, len(limitUpCodes))
 		var result []dailyStock
 		for _, s := range stocks {
 			if s.VolumeRatio >= 1.5 {
@@ -555,6 +599,22 @@ func filterByRecentLimitUp(stocks []dailyStock, tradeDate string) []dailyStock {
 		return stocks
 	}
 	return result
+}
+
+// limitUpHistoryDays 返回"近30个自然日"内涨停池覆盖的交易日数，用来判断数据是否足够跑
+// "近20日有涨停"这条规则。
+func limitUpHistoryDays(tradeDate string) int {
+	t, err := time.Parse("20060102", tradeDate)
+	if err != nil {
+		return 0
+	}
+	start := t.AddDate(0, 0, -30).Format("2006-01-02")
+	end := t.Format("2006-01-02")
+	var days int64
+	repository.DB.Model(&model.LimitUpBoard{}).
+		Where("trade_date >= ? AND trade_date <= ? AND limit_type = ?", start, end, "limit_up").
+		Distinct("trade_date").Count(&days)
+	return int(days)
 }
 
 func filterByVolumeRatio(stocks []dailyStock, minRatio float64) []dailyStock {
@@ -950,8 +1010,8 @@ func (h *Handler) RunAIStockPick(c *gin.Context) {
 	now := time.Now().In(loc)
 	tradeDate := c.DefaultQuery("date", now.Format("20060102"))
 
-	// Run in background
-	go runAIStockScreening(tradeDate)
+	// Run in background（页面「立即筛选」属于手动触发，跳过节流）
+	go runAIStockScreening(tradeDate, true)
 
 	response.Success(c, gin.H{
 		"message":    "隔夜套利筛选任务已提交，正在获取实时行情数据...",

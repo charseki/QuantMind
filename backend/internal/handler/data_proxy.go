@@ -6,7 +6,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
+
+	"quantmind/internal/repository"
+	"quantmind/pkg/response"
 
 	"github.com/gin-gonic/gin"
 )
@@ -58,53 +63,182 @@ func proxyToDataService(c *gin.Context, path string, params map[string]string) {
 	c.JSON(resp.StatusCode, result)
 }
 
-// GetDataQuote - 获取实时行情 (Tencent + mootdx)
+// GetDataQuote - 获取行情（盘中：腾讯实时；盘后：优先读 stock_quotes 库）
 func (h *Handler) GetDataQuote(c *gin.Context) {
-	proxyToDataService(c, "/quote", map[string]string{
-		"codes": c.Query("codes"),
-	})
-}
-
-// GetDataKline - 获取K线数据 (mootdx)
-// Frontend sends period: day/week/month, Python expects freq: daily/weekly/monthly
-func (h *Handler) GetDataKline(c *gin.Context) {
-	period := c.Query("period")
-	count := c.Query("count")
-
-	// Map frontend period names to Python service freq names
-	freqMap := map[string]string{
-		"day":   "daily",
-		"week":  "weekly",
-		"month": "monthly",
-		"year":  "monthly", // no yearly in mootdx, use monthly with larger count
-		// Also support direct freq names for backward compatibility
-		"daily":   "daily",
-		"weekly":  "weekly",
-		"monthly": "monthly",
+	rawCodes := c.Query("codes")
+	if strings.TrimSpace(rawCodes) == "" {
+		response.BadRequest(c, "请提供股票代码")
+		return
+	}
+	codes := []string{}
+	seen := map[string]bool{}
+	for _, c := range strings.Split(rawCodes, ",") {
+		c = strings.TrimSpace(c)
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		codes = append(codes, c)
 	}
 
+	closed := !inTradingSession()
+	dateKey := eodDateKey()
+	byCode := map[string]map[string]interface{}{}
+	missing := []string{}
+
+	if closed {
+		for _, code := range codes {
+			if row := quoteRowFromDB(code, dateKey); row != nil {
+				byCode[code] = row
+			} else {
+				missing = append(missing, code)
+			}
+		}
+	} else {
+		missing = codes
+	}
+
+	source := "db"
+	if len(missing) > 0 {
+		source = "tencent"
+		if qs := tcFetchQuoteModels(missing); len(qs) > 0 {
+			for _, code := range missing {
+				q, ok := qs[code]
+				if !ok || q.Price <= 0 {
+					continue
+				}
+				byCode[code] = map[string]interface{}{
+					"code": q.Code, "name": q.Name, "price": q.Price,
+					"pre_close": q.PreClose, "open": q.Open,
+					"high": q.High, "low": q.Low,
+					"volume": q.Volume, "amount": q.Amount / 10000, // 元 -> 万元，与 akshare 口径一致
+					"change_amt": q.Change, "change_pct": q.ChangePct,
+					"turnover_rate": 0,
+				}
+				if closed {
+					saveQuoteRow(q, dateKey)
+				}
+			}
+		}
+	}
+
+	out := make([]map[string]interface{}, 0, len(codes))
+	for _, code := range codes {
+		if row, ok := byCode[code]; ok {
+			out = append(out, row)
+		}
+	}
+	if len(out) == 0 {
+		// 实时源也没拿到：退回 akshare 代理
+		proxyToDataService(c, "/quote", map[string]string{"codes": rawCodes})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"code": 0, "count": len(out), "data": out, "source": source})
+}
+
+// GetDataKline - 获取K线数据
+// 盘中：AkShare → 腾讯实时；盘后：先读 k_line_data 库，缺了才回源并落库。
+func (h *Handler) GetDataKline(c *gin.Context) {
+	code := c.Query("code")
+	period := c.DefaultQuery("period", "day")
+	countStr := c.DefaultQuery("count", "120")
+	if code == "" {
+		response.BadRequest(c, "请提供股票代码")
+		return
+	}
+	count, _ := strconv.Atoi(countStr)
+	if count <= 0 || count > 800 {
+		count = 120
+	}
+
+	freqMap := map[string]string{
+		"day": "daily", "week": "weekly", "month": "monthly", "year": "monthly",
+		"daily": "daily", "weekly": "weekly", "monthly": "monthly",
+	}
 	freq := freqMap[period]
 	if freq == "" {
-		freq = "daily" // default
+		freq = "daily"
 	}
 
-	// For year period, use monthly with larger count to cover ~5 years
-	if period == "year" && (count == "" || count == "60") {
-		count = "120" // 120 months = 10 years of monthly data
+	closed := !inTradingSession()
+
+	// 盘后：优先读库
+	if closed {
+		if dbKlines := klineRowsFromDB(code, tcPeriod(period), count); len(dbKlines) > 0 {
+			c.JSON(http.StatusOK, gin.H{"code": 0, "count": len(dbKlines), "data": dbKlines, "source": "db", "data_mode": "eod"})
+			return
+		}
 	}
 
-	proxyToDataService(c, "/kline", map[string]string{
-		"code":  c.Query("code"),
-		"freq":  freq,
-		"count": count,
-	})
+	klines := []map[string]interface{}{}
+	source := ""
+	if err := akFetchData("/kline", map[string]string{
+		"code": code, "freq": freq, "count": countStr,
+	}, &klines); err == nil && len(klines) > 0 {
+		source = "akshare"
+	}
+
+	if len(klines) == 0 {
+		tc, err := tcFetchKline(code, period, count)
+		if err != nil {
+			log.Printf("[DataKline] 腾讯兜底失败: %v", err)
+			response.Error(c, http.StatusBadGateway, "K线数据获取失败: AkShare 与腾讯均不可用")
+			return
+		}
+		klines = tc
+		source = "tencent"
+	}
+
+	// 盘后回源的数据立即落库，下次直接读库
+	if closed && len(klines) > 0 {
+		saveKlineRowsToDB(code, tcPeriod(period), klines)
+		source = source + "+db"
+	}
+
+	c.JSON(http.StatusOK, gin.H{"code": 0, "count": len(klines), "data": klines, "source": source})
 }
 
-// GetDataMinute - 获取分时数据 (mootdx)
+// GetDataMinute - 获取分时数据
+// 盘中：AkShare → 腾讯实时；盘后：先读 k_line_data(period=1m) 库，缺了才回源并落库。
 func (h *Handler) GetDataMinute(c *gin.Context) {
-	proxyToDataService(c, "/minute", map[string]string{
-		"code": c.Query("code"),
-	})
+	code := c.Query("code")
+	if code == "" {
+		response.BadRequest(c, "请提供股票代码")
+		return
+	}
+
+	closed := !inTradingSession()
+	dateKey := eodDateKey()
+
+	if closed {
+		if dbMinutes := minuteRowsFromDB(code, dateKey); len(dbMinutes) > 0 {
+			c.JSON(http.StatusOK, gin.H{"code": 0, "count": len(dbMinutes), "data": dbMinutes, "source": "db", "data_mode": "eod"})
+			return
+		}
+	}
+
+	minutes := []map[string]interface{}{}
+	source := ""
+	if err := akFetchData("/minute", map[string]string{"code": code}, &minutes); err == nil && len(minutes) > 0 {
+		source = "akshare"
+	}
+	if len(minutes) == 0 {
+		tc, err := tcFetchMinuteToday(code)
+		if err != nil {
+			log.Printf("[DataMinute] 腾讯兜底失败: %v", err)
+			response.Error(c, http.StatusBadGateway, "分时数据获取失败: AkShare 与腾讯均不可用")
+			return
+		}
+		minutes = tc
+		source = "tencent"
+	}
+
+	if closed && len(minutes) > 0 {
+		saveMinuteRowsToDB(code, dateKey, minutes)
+		source = source + "+db"
+	}
+
+	c.JSON(http.StatusOK, gin.H{"code": 0, "count": len(minutes), "data": minutes, "source": source})
 }
 
 // GetDataResearch - 获取研报数据 (eastmoney)
@@ -134,9 +268,49 @@ func (h *Handler) GetDataGuba(c *gin.Context) {
 
 // GetDataF10 - 获取F10基础数据 (mootdx finance)
 func (h *Handler) GetDataF10(c *gin.Context) {
-	proxyToDataService(c, "/f10", map[string]string{
-		"code": c.Query("code"),
-	})
+	code := c.Query("code")
+	if code == "" {
+		response.BadRequest(c, "请提供股票代码")
+		return
+	}
+
+	info := map[string]interface{}{}
+	source := ""
+	// AkShare /f10（mootdx，本机常空）
+	if err := akFetchData("/f10", map[string]string{"code": code}, &info); err == nil && len(info) > 0 {
+		source = "akshare"
+	}
+	// 兜底：本地 ts_stock_basics 基础资料（真实数据，不造假）
+	if len(info) == 0 {
+		pure := tcSymbol(code)
+		if len(pure) > 2 {
+			pure = pure[2:]
+		}
+		var row struct {
+			Symbol   string
+			Name     string
+			Area     string
+			Industry string
+			Market   string
+			ListDate string
+		}
+		repository.DB.Raw(
+			"SELECT symbol, name, COALESCE(area,'') AS area, COALESCE(industry,'') AS industry, "+
+				"COALESCE(market,'') AS market, COALESCE(list_date,'') AS list_date "+
+				"FROM ts_stock_basics WHERE symbol = ? LIMIT 1", pure).Scan(&row)
+		if row.Name != "" {
+			info = map[string]interface{}{
+				"code": row.Symbol, "name": row.Name, "area": row.Area,
+				"industry": row.Industry, "market": row.Market, "list_date": row.ListDate,
+			}
+			source = "ts_stock_basics"
+		}
+	}
+	if len(info) == 0 {
+		response.Error(c, http.StatusBadGateway, "F10 基础资料获取失败")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"code": 0, "data": info, "source": source})
 }
 
 // GetDataAnnounce - 获取公告数据 (cninfo 巨潮资讯)

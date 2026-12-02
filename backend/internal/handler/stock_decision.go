@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"quantmind/internal/model"
@@ -58,7 +61,15 @@ type MarketReview struct {
 	UpCount       int       `json:"up_count"`
 	DownCount     int       `json:"down_count"`
 	LimitUp       int       `json:"limit_up"`
+	LimitDown     int       `json:"limit_down"`
+	FlatCount     int       `json:"flat_count"`
+	BrokenCount   int       `json:"broken_count"`
 	HighestBoard  int       `json:"highest_board"`
+
+	// 图表用：三大指数近 N 日收盘 + 两市成交额 + 涨跌分布（不落库，读接口时按需计算）
+	IndexTrend   []gin.H `gorm:"-" json:"index_trend,omitempty"`
+	VolumeTrend  []gin.H `gorm:"-" json:"volume_trend,omitempty"`
+	Distribution []gin.H `gorm:"-" json:"distribution,omitempty"`
 	Suggestion    string    `gorm:"size:20" json:"suggestion"`            // 加仓/减仓/观望
 	MarketTrend   string    `gorm:"size:20" json:"market_trend"`          // 多头/空头/震荡
 	HotSectors    string    `gorm:"type:text" json:"hot_sectors"`         // 热点板块 JSON
@@ -203,6 +214,9 @@ func (h *Handler) GetMarketReviewAPI(c *gin.Context) {
 		}
 	}
 
+	// 图表/统计字段每次读都按真实数据重算（不落库）
+	enrichMarketReview(&review)
+
 	response.Success(c, review)
 }
 
@@ -233,6 +247,7 @@ func (h *Handler) RunMarketReview(c *gin.Context) {
 			repository.DB.Create(&review)
 		}
 	}
+	enrichMarketReview(&review)
 	response.Success(c, review)
 }
 
@@ -1181,6 +1196,138 @@ func callLLMAPI(baseURL, apiKey, model, prompt string) string {
 }
 
 // ==================== Market Review ====================
+
+// ==================== 大盘复盘 · 图表数据（真实值，不用随机数） ====================
+
+type mrChartEntry struct {
+	at     time.Time
+	index  []gin.H
+	volume []gin.H
+}
+
+var (
+	mrChartMu    sync.Mutex
+	mrChartCache = map[string]mrChartEntry{}
+)
+
+// fetchMarketReviewTrends 三大指数近 N 个交易日收盘 + 两市每日总成交额（亿元）。
+// 数据源：Tushare index_daily（000001.SH / 399001.SZ / 399006.SZ + 399106.SZ / 899050.BJ 成交额）。
+func fetchMarketReviewTrends(dateKey string, days int) ([]gin.H, []gin.H) {
+	if days <= 0 || days > 30 {
+		days = 5
+	}
+	cacheKey := dateKey + "|" + strconv.Itoa(days)
+	mrChartMu.Lock()
+	if e, ok := mrChartCache[cacheKey]; ok && time.Since(e.at) < 5*time.Minute {
+		mrChartMu.Unlock()
+		return e.index, e.volume
+	}
+	mrChartMu.Unlock()
+
+	t, err := time.Parse("20060102", dateKey)
+	if err != nil {
+		return nil, nil
+	}
+	start := t.AddDate(0, 0, -25).Format("20060102")
+
+	shClose, shAmount := atIndexDaily("000001.SH", start, dateKey)
+	szClose, _ := atIndexDaily("399001.SZ", start, dateKey)
+	cybClose, _ := atIndexDaily("399006.SZ", start, dateKey)
+	_, szAmount := atIndexDaily("399106.SZ", start, dateKey)
+	_, bjAmount := atIndexDaily("899050.BJ", start, dateKey)
+	if len(shClose) == 0 {
+		return nil, nil
+	}
+
+	dates := make([]string, 0, len(shClose))
+	for d := range shClose {
+		if d <= dateKey {
+			dates = append(dates, d)
+		}
+	}
+	sort.Strings(dates)
+	if len(dates) > days {
+		dates = dates[len(dates)-days:]
+	}
+
+	index := make([]gin.H, 0, len(dates))
+	volume := make([]gin.H, 0, len(dates))
+	for _, d := range dates {
+		index = append(index, gin.H{
+			"date": d,
+			"sh":   math.Round(shClose[d]*100) / 100,
+			"sz":   math.Round(szClose[d]*100) / 100,
+			"cyb":  math.Round(cybClose[d]*100) / 100,
+		})
+		// 千元 -> 亿元
+		amountYi := (shAmount[d] + szAmount[d] + bjAmount[d]) / 1e5
+		volume = append(volume, gin.H{
+			"date":      d,
+			"amount_yi": math.Round(amountYi),
+		})
+	}
+
+	mrChartMu.Lock()
+	mrChartCache[cacheKey] = mrChartEntry{at: time.Now(), index: index, volume: volume}
+	mrChartMu.Unlock()
+	return index, volume
+}
+
+// enrichMarketReview 给复盘补上真实统计口径：跌停数 / 平盘数 / 最高连板 / 三大指数走势 / 成交额走势。
+// 落库行里没有这些，所以每次读接口都重新算（带 5 分钟缓存）。
+func enrichMarketReview(review *MarketReview) {
+	dateKey := strings.ReplaceAll(review.TradeDate, "-", "")
+	if len(dateKey) != 8 {
+		dateKey = findLatestTradeDateStr()
+	}
+
+	// 1) 涨停池：跌停数 / 最高连板（ts_limit_lists，同花顺口径）
+	var upCount, downCount int64
+	repository.DB.Model(&TsLimitList{}).Where("trade_date = ? AND `limit` = 'U'", dateKey).Count(&upCount)
+	repository.DB.Model(&TsLimitList{}).Where("trade_date = ? AND `limit` = 'D'", dateKey).Count(&downCount)
+	var maxTimes int
+	repository.DB.Model(&TsLimitList{}).Where("trade_date = ? AND `limit` = 'U'", dateKey).
+		Select("COALESCE(MAX(limit_times),0)").Scan(&maxTimes)
+	if downCount > 0 {
+		review.LimitDown = int(downCount)
+	}
+	if maxTimes > review.HighestBoard {
+		review.HighestBoard = maxTimes
+	}
+
+	// 2) 情绪快照（平盘数 / 跌停 / 最高板兜底）
+	var senti model.MarketSentiment
+	if err := repository.DB.Where("trade_date = ?", review.TradeDate).First(&senti).Error; err == nil {
+		if review.FlatCount == 0 {
+			review.FlatCount = senti.FlatCount
+		}
+		if review.LimitDown == 0 {
+			review.LimitDown = senti.LimitDownCount
+		}
+		if review.BrokenCount == 0 {
+			review.BrokenCount = senti.BrokenCount
+		}
+		if review.HighestBoard == 0 {
+			review.HighestBoard = senti.HighestBoard
+		}
+	}
+
+	// 3) 今天：用实时快照覆盖（涨跌家数/跌停/平盘/涨停）
+	if dateKey == time.Now().In(time.FixedZone("CST", 8*3600)).Format("20060102") {
+		if snap := getRealtimeSnapshot(); snap != nil && snap.TradeDate == dateKey {
+			review.UpCount = snap.UpCount
+			review.DownCount = snap.DownCount
+			review.FlatCount = snap.FlatCount
+			review.LimitDown = snap.LimitDown
+			review.LimitUp = snap.LimitUp
+			review.BrokenCount = snap.Broken
+			review.Distribution = snap.Distribution
+		}
+	}
+
+	// 4) 图表：三大指数近 5 日走势 + 每日成交额
+	review.IndexTrend, review.VolumeTrend = fetchMarketReviewTrends(dateKey, 5)
+}
 
 func generateMarketReview() MarketReview {
 	tradeDate := findLatestTradeDateStr()

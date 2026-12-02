@@ -5,6 +5,7 @@ import {
   Monitor, Smartphone, TrendingUp, Atom, Clock, AlertCircle
 } from 'lucide-react'
 import { getInvestmentNews, getInvestmentHighlights, getNewsDates, refreshInvestmentNews } from '../services/api'
+import useEscapeClose from '../hooks/useEscapeClose'
 
 // Track definitions with icons and colors
 const TRACKS = [
@@ -32,6 +33,7 @@ export default function InvestmentNewsPage() {
   const [refreshing, setRefreshing] = useState(false)
   const [highlightsLoading, setHighlightsLoading] = useState(false)
   const [showDatePicker, setShowDatePicker] = useState(false)
+  useEscapeClose(() => setShowDatePicker(false), showDatePicker)
 
   // Load available dates on mount
   useEffect(() => {
@@ -43,6 +45,26 @@ export default function InvestmentNewsPage() {
     loadNews()
     loadHighlights()
   }, [activeTrack, selectedDate])
+
+  // 当天资讯实时更新：页面每 3 分钟静默刷新当前赛道（不显示 loading 闪烁）
+  useEffect(() => {
+    if (selectedDate) return // 查看历史日期时不刷新
+    const timer = setInterval(() => {
+      loadNewsSilent()
+      loadHighlights()
+    }, 3 * 60 * 1000)
+    return () => clearInterval(timer)
+  }, [activeTrack, selectedDate])
+
+  const loadNewsSilent = async () => {
+    try {
+      const params = { track: activeTrack }
+      const res = await getInvestmentNews(params)
+      if (res.code === 0 && res.data) {
+        setNews(res.data.news || [])
+      }
+    } catch (e) { /* 静默失败 */ }
+  }
 
   const loadDates = async () => {
     try {
@@ -325,16 +347,19 @@ function NewsCard({ item, trackColor }) {
   const title = item.title_zh || item.title_cn || item.title || ''
   const originalTitle = item.title_original || item.title_en || ''
   const source = item.source || ''
-  const publishedAt = item.published_at || item.created_at || ''
+  const publishedAt = item.pub_date || item.published_at || item.created_at || ''
   const link = item.link || item.url || ''
   const summary = item.summary || ''
+  // AI 摘要条目没有原文链接，用 div 渲染，避免点击后跳空页
+  const Wrapper = link ? 'a' : 'div'
+  const wrapProps = link
+    ? { href: link, target: '_blank', rel: 'noopener noreferrer' }
+    : {}
 
   return (
-    <a 
-      href={link} 
-      target="_blank" 
-      rel="noopener noreferrer"
-      className="block p-3 md:p-4 rounded-xl transition-all duration-200 hover:shadow-md group cursor-pointer"
+    <Wrapper
+      {...wrapProps}
+      className={`block p-3 md:p-4 rounded-xl transition-all duration-200 hover:shadow-md group ${link ? 'cursor-pointer' : 'cursor-default'}`}
       style={{ background: 'rgba(248,249,252,0.6)', border: '1px solid rgba(0,0,0,0.03)' }}
     >
       <div className="flex items-start gap-3">
@@ -371,11 +396,11 @@ function NewsCard({ item, trackColor }) {
                 {formatTimeDisplay(publishedAt)}
               </span>
             )}
-            <ExternalLink size={10} className="ml-auto opacity-0 group-hover:opacity-100 transition text-[#513CC8]" />
+            {link && <ExternalLink size={10} className="ml-auto opacity-0 group-hover:opacity-100 transition text-[#513CC8]" />}
           </div>
         </div>
       </div>
-    </a>
+    </Wrapper>
   )
 }
 
@@ -398,12 +423,12 @@ function getTrackSources(track) {
   const sourceMap = {
     ai: ['OpenAI', 'Google Research', 'Hugging Face', '量子位', '机器之心', '智东西', 'MIT Tech Review'],
     semi: ['DIGITIMES', 'SemiAnalysis', 'IEEE Spectrum', 'EE Times', 'Semiconductor Eng.'],
-    robot: ['The Robot Report', 'IEEE Robotics'],
+    robot: ['IEEE Robotics', 'IEEE Spectrum AI', 'Robotics 24/7'],
     auto: ['Electrek', 'InsideEVs'],
-    energy: ['CleanTechnica', '国际能源网'],
+    energy: ['CleanTechnica', 'AI 摘要'],
     bio: ['STAT News', 'Endpoints'],
     space: ['SpaceNews', 'NASA'],
-    security: ['Krebs on Security', 'BleepingComputer'],
+    security: ['嘶吼', 'DarkReading', 'CyberScoop', 'Krebs on Security'],
     tech: ['TechCrunch', 'The Verge', 'Ars Technica', '虎嗅', '36氪'],
     consumer: ['The Verge Tech', 'Ars Technica'],
     macro: ['FT', 'CNBC', '华尔街见闻'],
