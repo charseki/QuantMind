@@ -167,11 +167,6 @@ export const getSystemSettings = () => api.get('/settings')
 export const updateSystemSettings = (data) => api.put('/settings', data)
 export const getDataSourceStatus = () => api.get('/data-source-status')
 
-// 股市播报 & 财务播报
-export const getBroadcastMarket = (params) => api.get('/market/broadcast', { params })
-export const getBroadcastFinance = (params) => api.get('/market/broadcast-finance', { params })
-export const getBroadcastSearch = (params) => api.get('/market/broadcast-search', { params })
-
 // 看板大屏 - 大盘速览
 export const getDashboardOverview = (params) => api.get('/market/dashboard-overview', { params })
 

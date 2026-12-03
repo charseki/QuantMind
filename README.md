@@ -61,7 +61,7 @@
 5. 多源冗余 —— AkShare(同花顺) → 腾讯 → 新浪 → Tushare / 本地库 → 东财(仅历史兼容)，任何单一数据源故障都不返回空数据
 6. 键盘友好 —— PC 端所有弹窗、确认框、弹层、下拉日历均支持 ESC 关闭（栈式，后打开的先关）
 7. 输入通用 —— 所有股票输入框统一支持「代码 / 名称」搜索（严格校验：仅在市股票，歧义必须从下拉选中）
-   覆盖：实时行情、买卖决策、大师研判、金策罗盘、自选个股、大雄精选（添加个股）、今日推荐（发布表单）、股市播报-财务播报
+   覆盖：实时行情、买卖决策、大师研判、金策罗盘、自选个股、大雄精选（添加个股）、今日推荐（发布表单）
    文案：「未找到匹配的股票」内联红字；未选中就点查询/提交 → 提示「请先输入股票代码或名称，并从下拉列表中选择」
 ```
 
@@ -437,7 +437,6 @@ AI 量价解读（`backend/internal/handler/amount_analysis.go`）：
 市场总览
 ├── 看板大屏        ← 13 块组件全屏看板：大盘速览 / 成交分析 / 大盘异动 / 板块排行（盘中实时，盘后日终）
 ├── 实时行情        ← 报价 + 分时 + 筹码 + 资金流（输入代码或名称）
-├── 股市播报        ← 市场播报（概览 / ST / 港通 / 上市公司）+ 财务播报（利润/资产/现金流/指标/审计/主营）
 ├── 游资打板        ← 日历 + 排行 + 个股
 ├── 市场热榜        ← 热门排行追踪（按代码 / 名称筛选）
 └── 投资资讯        ← 12 大赛道资讯聚合（RSS + AI 摘要保底）
@@ -459,8 +458,8 @@ AI 量价解读（`backend/internal/handler/amount_analysis.go`）：
 └── 系统设置        ← 数据源探活 + Token + 通知配置 (管理员)
 ```
 
-> 所有股票输入框（共 8 处：实时行情、买卖决策、大师研判、金策罗盘、自选个股、大雄精选添加、
-> 今日推荐发布、股市播报-财务播报）都支持「代码 / 名称」：6 位代码精确校验、中文名实时联想、
+> 所有股票输入框（共 7 处：实时行情、买卖决策、大师研判、金策罗盘、自选个股、大雄精选添加、
+> 今日推荐发布）都支持「代码 / 名称」：6 位代码精确校验、中文名实时联想、
 > 完全同名回车直选；仅在市股票可选，未命中显示「未找到匹配的股票」，未选中不允许提交。
 
 ---
@@ -608,7 +607,7 @@ astock/
 │   │   │   ├── tushare.go               # Tushare 基础接口
 │   │   │   ├── tushare_dashboard.go     # Tushare 看板数据
 │   │   │   ├── tushare_hotmoney.go      # 游资打板数据
-│   │   │   ├── tushare_broadcast.go     # 播报数据
+│   │   │   ├── stock_basic.go           # 股票基础信息（stock_basic 同步）
 │   │   │   └── marketfetch.go           # 行情抓取 + 数据播种
 │   │   ├── agent/                       # Hermes Agent 核心
 │   │   ├── service/                     # 业务逻辑层
@@ -649,7 +648,6 @@ astock/
 │   │   │   ├── StockDecisionPage.jsx    # 买卖决策
 │   │   │   ├── WatchlistPage.jsx        # 自选个股
 │   │   │   ├── AIStockPickPage.jsx      # 隔夜套利
-│   │   │   ├── BroadcastPage.jsx        # 股市播报
 │   │   │   ├── RealtimePage.jsx         # 实时行情
 │   │   │   ├── HotListPage.jsx          # 市场热榜
 │   │   │   ├── InvestmentNewsPage.jsx   # 投资资讯
@@ -830,7 +828,6 @@ QuantMind 集成 6 大渠道 A 股行情数据，多源冗余保障数据可用�
 | `GET` | `/api/market/kline` | `?code=600519&period=daily` | K 线数据 |
 | `GET` | `/api/market/kline-realtime` | `?code=600519` | 实时 K 线 |
 | `GET` | `/api/market/sectors` | - | 板块列表 |
-| `GET` | `/api/market/broadcast` | - | 股市播报 |
 | `GET` | `/api/market/hotmoney-board` | - | 游资打板（滚动播报 + 游资列表） |
 | `GET` | `/api/market/hot-list` | - | 市场热榜 |
 | `POST` | `/api/market/fetch` | - | 触发行情数据拉取 |
@@ -840,8 +837,6 @@ QuantMind 集成 6 大渠道 A 股行情数据，多源冗余保障数据可用�
 | `GET` | `/api/market/ts-limit-stats` | `?trade_date=YYYYMMDD` | 涨停 / 跌停 / 炸板统计（AkShare 涨停池） |
 | `GET` | `/api/market/ts-limit-step` | `?trade_date=YYYYMMDD` | 连板天梯 |
 | `GET` | `/api/market/ts-moneyflow` | `?trade_date=&category=&page=&page_size=` | 资金流向 |
-| `GET` | `/api/market/broadcast-finance` | `?category=income\|balance\|cashflow\|indicator\|audit\|mainbz&ts_code=600519` | 财务播报（6 位代码自动补 `.SH/.SZ/.BJ`） |
-| `GET` | `/api/market/broadcast-search` | `?keyword=` | 播报关键字联想 |
 
 #### 股票搜索与个股数据
 
@@ -1197,9 +1192,8 @@ docker-compose up -d
 
 - PC 端所有弹窗、确认框、弹层、下拉、日历支持 ESC 关闭（`useEscapeClose` 栈式，后打开的先关），已接入 13 处
 - 股票输入统一支持「代码 / 名称」搜索（`components/StockCodeInput.jsx`）：6 位代码精确校验、中文名实时联想、完全同名回车直选；未命中显示内联红字「未找到匹配的股票」，未选中不允许提交
-- 覆盖 8 个入口：实时行情、买卖决策、大师研判、金策罗盘、自选个股、大雄精选（添加个股）、今日推荐（发布表单）、股市播报-财务播报
+- 覆盖 7 个入口：实时行情、买卖决策、大师研判、金策罗盘、自选个股、大雄精选（添加个股）、今日推荐（发布表单）
 - 新增 `GET /api/market/stock-search`：仅匹配在市股票（`list_status='L'`），精确名称 → 前缀 → 包含，最多 10 条，返回 `exact` / `not_found`
-- 财务播报后端新增 `normalizeTsCode()`：6 位代码自动补 `.SH/.SZ/.BJ` 后缀（修复"选了股票仍返回空表"）
 
 **大雄精选拖拽排序：**
 
@@ -1220,6 +1214,13 @@ docker-compose up -d
 **前端缓存策略：**
 
 - `index.html` 改为 `no-cache, no-store, must-revalidate`，`/assets/*` 长缓存 `immutable`（修复"前端已更新但页面仍是旧 bundle、拖拽看起来没生效"）
+
+**功能下线：股市播报（2026-12-03）：**
+
+- 左侧一级菜单「股市播报」整页下线：删除 `BroadcastPage.jsx`，同步移除 Sidebar 菜单项、MainLayout 页面映射与页面标题、`api.js` 中 3 个播报请求方法
+- 后端删除 `tushare_broadcast.go`（市场播报 / 财务播报全部 handler）及 3 条路由：`GET /api/market/broadcast`、`/api/market/broadcast-finance`、`/api/market/broadcast-search`
+- 保留 `ts_stock_basics`：游资打板查股票名称仍依赖，模型与同步逻辑抽到 `handler/stock_basic.go`，启动迁移入口改为 `AutoMigrateStockBasic`
+- 同步 DROP 11 张播报 / 财务表（代码已无读写）：`ts_fina_incomes`、`ts_fina_balances`、`ts_fina_cashflows`、`ts_fina_forecasts`、`ts_fina_expresses`、`ts_fina_audits`、`ts_fina_mainbzs`、`ts_fina_indicators`、`ts_stk_premarkets`、`ts_stock_hsgts`、`ts_stock_sts`
 
 ### v2.2（2026-12-01）
 

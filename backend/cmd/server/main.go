@@ -33,8 +33,8 @@ func main() {
 	handler.AutoMigrateDecisionModels(repository.DB)
 	handler.AutoMigrateBoardRankModels(repository.DB)
 
-	// Migrate Tushare broadcast models (股市播报/财务数据)
-	handler.AutoMigrateBroadcastModels(repository.DB)
+	// Migrate stock_basic model (游资打板等模块的股票名称查询)
+	handler.AutoMigrateStockBasic(repository.DB)
 
 	// Migrate Investment News models
 	handler.AutoMigrateNewsModels(repository.DB)
@@ -141,11 +141,6 @@ func main() {
 
 		// 大盘异动（上证指数分时 + 二级行业异动 + 异动详情）
 		auth.GET("/market/intraday-anomaly", h.GetIntradayAnomaly)
-
-		// 股市播报 & 财务播报
-		auth.GET("/market/broadcast", h.GetBroadcastMarket)           // 股市播报(ST/港通/盘前/公司)
-		auth.GET("/market/broadcast-finance", h.GetBroadcastFinance)  // 财务播报(利润/资产/现金流/预告/快报/审计/主营/指标)
-		auth.GET("/market/broadcast-search", h.GetBroadcastSearch)    // 股票搜索(快速搜索用)
 
 		// 游资打板专题
 		auth.GET("/market/hotmoney-board", h.GetHotMoneyBoard)        // 游资打板(滚动播报+游资列表)

@@ -17,7 +17,6 @@ import WatchlistPage from '../pages/WatchlistPage'
 import HotListPage from '../pages/HotListPage'
 import StockPickPage from '../pages/StockPickPage'
 import AIStockPickPage from '../pages/AIStockPickPage'
-import BroadcastPage from '../pages/BroadcastPage'
 import HotMoneyBoardPage from '../pages/HotMoneyBoardPage'
 import StockDecisionPage from '../pages/StockDecisionPage'
 import MasterJudgePage from '../pages/MasterJudgePage'
@@ -29,7 +28,6 @@ import { Menu } from 'lucide-react'
 const pageMap = {
   'dashboard': DashboardPage,
   'realtime': RealtimePage,
-  'broadcast': BroadcastPage,
   'hotmoney-board': HotMoneyBoardPage,
   'stock-decision': StockDecisionPage,
   'master-judge': MasterJudgePage,
@@ -59,7 +57,6 @@ const pageMap = {
 const pageTitles = {
   'dashboard': '看板大屏',
   'realtime': '实时行情',
-  'broadcast': '股市播报',
   'hotmoney-board': '游资打板',
   'stock-decision': '买卖决策',
   'master-judge': '大师研判',
