@@ -48,8 +48,9 @@
 | **账户安全** | 登录失败统一返回「用户名或密码不正确」（HTTP 401 / code -1），四类失败分支耗时对齐，杜绝用户名枚举；启动先校验 token 再渲染主界面 |
 | **12 赛道资讯** | AI / 半导体 / 机器人 / 汽车 / 能源 / 医药 / 航天 / 网络安全 / 科技 / 消费 / 宏观 / 科学，每赛道每天保底内容 |
 | **前端缓存策略** | `index.html` 不缓存 + 带 hash 的 `assets` 长缓存，前端更新即时生效，避免"改了没变化" |
-| **零代码配置** | 所有参数（策略阈值、AI 模型、Tushare Token）均通过 UI 配置 |
-| **一键部署** | Docker Compose 编排 5 个服务，单命令生产级部署 |
+| **收盘看板邮件** | 交易日 15:05 自动截取「大盘速览 / 成交分析 / 热力板块+概念」三张快照，Markdown 排版内嵌发送到多个邮箱；截图前校验 data-ready，缺图不发 |
+| **零代码配置** | 所有参数（策略阈值、AI 模型、Tushare Token、收件邮箱、SMTP）均通过 UI 配置 |
+| **一键部署** | Docker Compose 编排 6 个服务，单命令生产级部署 |
 
 ### 设计原则
 
@@ -71,7 +72,7 @@
 
 ### 功能架构总览
 
-> 六大功能模块覆盖行情数据、AI 智能体、量化策略、交易工具和平台管理全链路。
+> 六大功能模块覆盖行情数据、多源数据引擎、AI 智能体、量化策略、交易工具和平台管理全链路；平台管理内含邮箱推送（收盘看板截图邮件）。
 
 <p align="center">
   <img src="docs/architecture-diagram.png" width="100%" alt="QuantMind 功能架构图" />
@@ -411,7 +412,7 @@ AI 量价解读（`backend/internal/handler/amount_analysis.go`）：
 | AI 模型管理 | 12 家供应商页面化配置（OpenAI / DeepSeek / 通义 / 智谱 / Kimi 等） |
 | 用户管理 | 创建、编辑、删除用户，Admin / User 双角色 |
 | 审计日志 | 全链路审计追踪：登录（成功 + 失败及真实原因）、智能体调用、数据访问、策略执行、管理操作 |
-| 系统设置 | Tushare Token、通知配置、主题设置；数据源实时探活（腾讯 / 东方财富 / Tushare / 数据库，绿点可用 / 红点不可用 + 延迟 + 失败原因） |
+| 系统设置 | Tushare Token、通知配置（邮箱 SMTP，支持多个收件人 + 只读邮件内容预览）、主题设置；数据源实时探活（腾讯 / 东方财富 / Tushare / 数据库，绿点可用 / 红点不可用 + 延迟 + 失败原因） |
 
 ---
 
@@ -455,7 +456,7 @@ AI 量价解读（`backend/internal/handler/amount_analysis.go`）：
 ├── 今日推荐        ← 精选个股推送 (管理员，发布表单支持代码/名称)
 ├── 用户管理        ← RBAC 权限管理 (管理员)
 ├── 审计日志        ← 全链路操作追踪，含登录失败真实原因 (管理员)
-└── 系统设置        ← 数据源探活 + Token + 通知配置 (管理员)
+└── 系统设置        ← 数据源探活 + Token + 邮箱推送（收盘邮件） (管理员)
 ```
 
 > 所有股票输入框（共 7 处：实时行情、买卖决策、大师研判、金策罗盘、自选个股、大雄精选添加、
@@ -500,10 +501,11 @@ AI 量价解读（`backend/internal/handler/amount_analysis.go`）：
 | 技术 | 用途 |
 |------|------|
 | **Docker** | 多阶段构建容器化 |
-| **Docker Compose** | 5 服务编排（MySQL / RabbitMQ / Backend / AkShare / Frontend） |
+| **Docker Compose** | 6 服务编排（MySQL / RabbitMQ / Backend / AkShare / Frontend / Screenshot） |
 | **Nginx** | 反向代理 + SPA 路由回退 |
 | **Caddy** | 生产环境 HTTPS 入口（自动证书 + 反向代理） |
 | **AkShare Service** | Python 微服务（涨停复盘数据） |
+| **Screenshot Service** | 无头 Chromium + Selenium，看板模块元素截图（收盘邮件用） |
 
 ---
 
@@ -570,6 +572,7 @@ npm run dev
 | Frontend | **80** | HTTP | Web 界面（Nginx 托管）；compose 映射 `127.0.0.1:8888 → 80` |
 | Backend | **8080** | HTTP | RESTful API（Gin），绑定 `127.0.0.1` |
 | AkShare | **9090** | HTTP | Python 微服务，宿主映射 `127.0.0.1:9091 → 9090` |
+| Screenshot | **9090** | HTTP | 截图微服务（Chromium + Selenium，仅容器网络，不映射宿主） |
 | MySQL | **3306** | TCP | 关系型数据库，绑定 `127.0.0.1` |
 | RabbitMQ | **5672** | AMQP | 消息队列，绑定 `127.0.0.1` |
 | RabbitMQ UI | **15672** | HTTP | 管理控制台（guest/guest），绑定 `127.0.0.1` |
@@ -591,6 +594,7 @@ astock/
 │   │   │   ├── dashboard_overview.go    # 看板大屏多源聚合（并行 EOD 抓取 + 缓存）
 │   │   │   ├── amount_analysis.go       # 成交分析（分时累计 + 增减柱 + AI 量价解读）
 │   │   │   ├── amount_trend.go          # 成交分析-近30日（成交额柱 + 上证指数折线 + 30日均额）
+│   │   │   ├── email_daily.go           # 收盘看板邮件（交易日 15:05 三模块截图 + 发送）
 │   │   │   ├── board_rank.go            # 板块排行（一级/二级折叠 + 3/5/20日 + 收盘快照）
 │   │   │   ├── intraday_anomaly.go      # 大盘异动（指数分时 + 二级行业异动 + 异动详情）
 │   │   │   ├── realtime_market.go       # 全市场实时快照 + 数据源探活 + 腾讯分时兜底
@@ -624,6 +628,9 @@ astock/
 │   │   ├── main.py                     # Flask / FastAPI 服务
 │   │   ├── requirements.txt            # Python 依赖
 │   │   └── Dockerfile                  # Python 容器构建
+│   ├── screenshot_service/              # 看板截图微服务（无头 Chromium + Selenium）
+│   │   ├── shot.py                     # GET /shot?section=overview|amount|heat
+│   │   └── Dockerfile                  # chromium + 中文字体
 │   ├── Dockerfile                       # Go 多阶段构建（含 GOPROXY）
 │   ├── go.mod / go.sum                  # Go 依赖管理
 │   └── quantmind.db                     # SQLite 开发数据库
@@ -682,7 +689,7 @@ astock/
 │   ├── tech-flow-diagram.png            # 技术架构流程图（PNG）
 │   └── screenshot-login.png             # 登录页截图
 │
-├── docker-compose.yml                    # 5 服务编排定义
+├── docker-compose.yml                    # 6 服务编排定义
 ├── .env.example                          # 环境变量模板
 ├── LICENSE                               # MIT 许可证
 └── README.md                             # 本文档
@@ -886,6 +893,10 @@ QuantMind 集成 6 大渠道 A 股行情数据，多源冗余保障数据可用�
 | `POST` | `/api/decision/market-review` | 重跑当日大盘复盘（覆盖 0 值行） |
 | `GET` | `/api/decision/history` | 历史决策记录 |
 | `GET` | `/api/decision/news` | 个股新闻 |
+| `GET` | `/api/decision/push-configs` | 推送配置（当前仅邮箱渠道） |
+| `PUT` | `/api/decision/push-configs/email` | 保存邮箱推送配置（收件人，支持多个 / SMTP） |
+| `POST` | `/api/decision/push-test/email` | 发送测试邮件（纯 SMTP 验证） |
+| `POST` | `/api/decision/push-daily` | 手动触发「收盘看板」截图邮件（管理员） |
 
 #### 金策罗盘
 
@@ -1221,6 +1232,18 @@ docker-compose up -d
 - 后端删除 `tushare_broadcast.go`（市场播报 / 财务播报全部 handler）及 3 条路由：`GET /api/market/broadcast`、`/api/market/broadcast-finance`、`/api/market/broadcast-search`
 - 保留 `ts_stock_basics`：游资打板查股票名称仍依赖，模型与同步逻辑抽到 `handler/stock_basic.go`，启动迁移入口改为 `AutoMigrateStockBasic`
 - 同步 DROP 11 张播报 / 财务表（代码已无读写）：`ts_fina_incomes`、`ts_fina_balances`、`ts_fina_cashflows`、`ts_fina_forecasts`、`ts_fina_expresses`、`ts_fina_audits`、`ts_fina_mainbzs`、`ts_fina_indicators`、`ts_stk_premarkets`、`ts_stock_hsgts`、`ts_stock_sts`
+
+**功能上线：收盘看板邮件（2026-12-03）：**
+
+- 推送渠道收敛为邮箱：页面删除「企业微信」「飞书」两张卡片及后端 `sendWeChatWorkMessage` / `sendFeishuMessage`，`push_configs` 表清理两条旧渠道行，并 DROP 掉本期临时加过的 `subject` / `template` 两列；`GET /push-configs` 只返回 email，其他渠道 PUT 返回 400
+- 收件人支持多个邮箱（逗号 / 分号分隔，自动去重），一次发送给 2~3 位用户
+- 页面交互：邮箱推送说明改为「通过邮件发送每个交易日复盘内容」；收件邮箱为固定单行输入框（不可拖拽调整大小）；「发送测试邮件」发纯 SMTP 测试信，「发送复盘邮件」发与收盘邮件一致的真实正文（含三张截图，表单有改动先保存再发），两个按钮统一使用 Send 纸飞机图标
+- 「邮件内容预览」卡片为只读：邮件标题 `【QuantMind】YYYY-MM-DD 收盘看板`，正文固定为标题行 `【YYYY-MM-DD】收盘看板` + 「A股行情已于当日15:00收盘，以下为看板快照。」+ 图一 大盘速览 / 图二 成交分析 / 图三 热力板块/概念，不再提供模板编辑
+- 发信为 `multipart/alternative`（纯文本 + goldmark 渲染 HTML）；带截图时升级为 `multipart/related`，用 `cid:` 内嵌三张 PNG，收件端直接显示
+- 交易日 15:05（Asia/Shanghai，周末与节假日跳过，用腾讯指数行情日期判断）自动截取看板三个模块并发送：`dash-overview` 大盘速览、`dash-amount` 成交分析、`dash-heat` 热力板块 + 热力概念；开关关闭时静默跳过
+- 截图防空白：三个模块带 `data-ready` 标记（数据已加载且行情日期=当天才置 1），截图服务最多等 90 秒；三张图未全部就绪时后端每 30 秒重试，最多 3 轮，仍不齐则本次不发信，避免把空数据/前一交易日数据发进邮件
+- 新增 `screenshot_service` 容器（python:3.11-slim + Debian chromium/chromedriver + Noto CJK 字体 + Selenium）：`GET /shot?section=overview|amount|heat&token=JWT`，注入 localStorage 登录态后按元素截图，2x 缩放
+- 新增 `POST /api/decision/push-daily`（管理员）手动触发当天收盘邮件，便于验证链路，不受「启用」开关限制；页面「发送复盘邮件」按钮即调用该接口，发送与收盘邮件完全一致的正文（含三张截图），有未保存改动时先保存再发
 
 ### v2.2（2026-12-01）
 

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
-import { getSystemSettings, updateSystemSettings, listAIProviders, createAIProvider, updateAIProvider, testAIProvider, getPushConfigs, updatePushConfig, testPushNotification, getDataSourceStatus } from '../services/api'
-import { Settings, Key, Database, Save, Eye, EyeOff, CheckCircle, AlertCircle, RefreshCw, Brain, Bell, Send, Mail, MessageSquare, Zap, Plus, Trash2 } from 'lucide-react'
+import { getSystemSettings, updateSystemSettings, listAIProviders, createAIProvider, updateAIProvider, testAIProvider, getPushConfigs, updatePushConfig, testPushNotification, sendDailyEmail, getDataSourceStatus } from '../services/api'
+import { Settings, Key, Database, Save, Eye, EyeOff, CheckCircle, AlertCircle, RefreshCw, Brain, Bell, Send, Mail, FileText, Plus, Trash2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 export default function SettingsPage() {
@@ -159,6 +159,16 @@ export default function SettingsPage() {
       toast.success('测试推送已发送')
     } catch (e) {
       toast.error('测试失败: ' + (e.response?.data?.message || '网络错误'))
+    }
+  }
+
+  // 发送复盘邮件：发送与收盘邮件完全一致的正文（含三张当天截图）
+  const handleBodyTest = async () => {
+    try {
+      await sendDailyEmail()
+      toast.success('复盘邮件已发送')
+    } catch (e) {
+      toast.error('复盘邮件发送失败: ' + (e.response?.data?.message || '网络错误'))
     }
   }
 
@@ -341,45 +351,23 @@ export default function SettingsPage() {
       {/* Push Notification Config */}
       {activeTab === 'push' && (
         <div className="space-y-4">
-          {/* WeChat Work */}
-          <PushConfigCard
-            title="企业微信"
-            icon={<MessageSquare size={18} className="text-green-600" />}
-            description="通过企业微信群机器人推送买卖决策和大盘复盘"
-            channel="wechat_work"
-            config={pushConfigs.find(c => c.channel === 'wechat_work') || {}}
-            onSave={handleUpdatePush}
-            onTest={handleTestPush}
-            placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx"
-            helpText="在企业微信群 -> 群设置 -> 群机器人 -> 添加机器人 -> 获取Webhook地址"
-          />
-
-          {/* Feishu */}
-          <PushConfigCard
-            title="飞书"
-            icon={<Zap size={18} className="text-blue-600" />}
-            description="通过飞书群机器人推送交易决策和市场分析"
-            channel="feishu"
-            config={pushConfigs.find(c => c.channel === 'feishu') || {}}
-            onSave={handleUpdatePush}
-            onTest={handleTestPush}
-            placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxx"
-            helpText="在飞书群 -> 设置 -> 群机器人 -> 自定义机器人 -> 获取Webhook地址"
-          />
-
           {/* Email */}
           <PushConfigCard
             title="邮箱推送"
             icon={<Mail size={18} className="text-orange-600" />}
-            description="通过邮件发送每日复盘和买卖决策提醒"
+            description="通过邮件发送每个交易日复盘内容"
             channel="email"
             config={pushConfigs.find(c => c.channel === 'email') || {}}
             onSave={handleUpdatePush}
             onTest={handleTestPush}
-            placeholder="接收邮箱地址"
-            helpText="配置SMTP发件信息后即可推送邮件通知"
+            onBodyTest={handleBodyTest}
+            placeholder="接收邮箱地址，多个用逗号分隔"
+            helpText="支持多个收件邮箱（逗号或分号分隔）；SMTP 发件信息配置后即可推送"
             isEmail
           />
+
+          {/* Email Content Preview */}
+          <EmailPreviewCard />
         </div>
       )}
 
@@ -504,11 +492,12 @@ export default function SettingsPage() {
 }
 
 // ==================== Push Config Card Component ====================
-function PushConfigCard({ title, icon, description, channel, config, onSave, onTest, placeholder, helpText, isEmail }) {
+function PushConfigCard({ title, icon, description, channel, config, onSave, onTest, onBodyTest, placeholder, helpText, isEmail }) {
   const [enabled, setEnabled] = useState(config.enabled || false)
   const [webhookURL, setWebhookURL] = useState(config.webhook_url || '')
   const [extra, setExtra] = useState(config.extra || '')
   const [edited, setEdited] = useState(false)
+  const [bodyTesting, setBodyTesting] = useState(false)
 
   // Track whether this channel is configured (has webhook URL saved on server)
   const isConfigured = !!(config.webhook_url)
@@ -523,6 +512,20 @@ function PushConfigCard({ title, icon, description, channel, config, onSave, onT
   const handleSave = () => {
     onSave(channel, { enabled, webhook_url: webhookURL, extra })
     setEdited(false)
+  }
+
+  // 发送复盘邮件：若表单有改动先保存，再发送真实正文（含截图）
+  const handleBodyTestClick = async () => {
+    if (edited) {
+      await onSave(channel, { enabled, webhook_url: webhookURL, extra })
+      setEdited(false)
+    }
+    setBodyTesting(true)
+    try {
+      await onBodyTest()
+    } finally {
+      setBodyTesting(false)
+    }
   }
 
   return (
@@ -572,12 +575,21 @@ function PushConfigCard({ title, icon, description, channel, config, onSave, onT
           <label className="block text-sm font-medium text-gray-700 mb-1.5">
             {isEmail ? '收件邮箱' : 'Webhook URL'}
           </label>
-          <input
-            value={webhookURL}
-            onChange={e => { setWebhookURL(e.target.value); setEdited(true) }}
-            placeholder={placeholder}
-            className="w-full px-4 py-2.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
-          />
+          {isEmail ? (
+            <input
+              value={webhookURL}
+              onChange={e => { setWebhookURL(e.target.value); setEdited(true) }}
+              placeholder={placeholder}
+              className="w-full px-4 py-2.5 border border-gray-300 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+            />
+          ) : (
+            <input
+              value={webhookURL}
+              onChange={e => { setWebhookURL(e.target.value); setEdited(true) }}
+              placeholder={placeholder}
+              className="w-full px-4 py-2.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+            />
+          )}
         </div>
 
         {isEmail && (
@@ -618,13 +630,65 @@ function PushConfigCard({ title, icon, description, channel, config, onSave, onT
             disabled={!webhookURL || !isConfigured}
             className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition"
           >
-            <Send size={14} /> 发送测试
+            <Send size={14} /> 发送测试邮件
           </button>
+          {isEmail && (
+            <button
+              onClick={handleBodyTestClick}
+              disabled={!webhookURL || !isConfigured || bodyTesting}
+              className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition"
+            >
+              <Send size={14} /> {bodyTesting ? '发送中…' : '发送复盘邮件'}
+            </button>
+          )}
           {!edited && isConfigured && (
             <span className="flex items-center gap-1 text-xs text-green-600 ml-auto">
               <CheckCircle size={14} /> 配置已生效
             </span>
           )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ==================== Email Content Preview Component ====================
+
+function EmailPreviewCard() {
+  const now = new Date()
+  const pad = n => String(n).padStart(2, '0')
+  const dateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+
+  const shots = [
+    { label: '图一：大盘速览', hint: '大盘速览截图' },
+    { label: '图二：成交分析', hint: '成交分析截图' },
+    { label: '图三：热力板块/概念', hint: '热力板块 + 热力概念截图' },
+  ]
+
+  return (
+    <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+      <div className="px-6 py-4 border-b border-gray-100 flex items-center gap-3">
+        <FileText size={18} className="text-purple-600" />
+        <div className="flex-1">
+          <h3 className="text-sm font-semibold text-gray-900">邮件内容预览</h3>
+          <p className="text-xs text-gray-500">每个交易日收盘后自动发送，内容固定</p>
+        </div>
+      </div>
+
+      <div className="p-6">
+        <div className="mx-auto max-w-2xl border border-gray-200 rounded-lg px-6 py-5 bg-white">
+          <p className="text-xs text-gray-400 mb-3">邮件标题：【QuantMind】{dateStr} 收盘看板</p>
+          <h2 className="text-lg font-bold text-gray-900 mb-3">【{dateStr}】收盘看板</h2>
+          <p className="text-sm text-gray-700 mb-5">A股行情已于当日15:00收盘，以下为看板快照。</p>
+
+          {shots.map((s, i) => (
+            <div key={i} className="mb-5 last:mb-0">
+              <p className="text-sm font-semibold text-gray-800 mb-2">{s.label}</p>
+              <div className="rounded-lg border border-dashed border-gray-300 bg-gray-50 h-28 flex items-center justify-center">
+                <span className="text-xs text-gray-400">{s.hint}（收盘后生成）</span>
+              </div>
+            </div>
+          ))}
         </div>
       </div>
     </div>

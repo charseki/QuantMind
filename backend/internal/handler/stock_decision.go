@@ -1,13 +1,18 @@
 package handler
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
+	"net/smtp"
 	"os"
 	"sort"
 	"strconv"
@@ -20,27 +25,28 @@ import (
 	"quantmind/pkg/response"
 
 	"github.com/gin-gonic/gin"
+	"github.com/yuin/goldmark"
 )
 
 // StockDecision stores AI analysis results for individual stocks
 type StockDecision struct {
-	ID            uint      `gorm:"primaryKey" json:"id"`
-	Code          string    `gorm:"size:20;index:idx_sd_code_date" json:"code"`
-	Name          string    `gorm:"size:100" json:"name"`
-	Price         float64   `json:"price"`
-	ChangePct     float64   `json:"change_pct"`
-	Insights      string    `gorm:"type:longtext" json:"insights"`       // AI分析文本
-	Suggestion    string    `gorm:"size:20" json:"suggestion"`           // 买入/卖出/观望/加仓
-	Trend         string    `gorm:"size:20" json:"trend"`                // 上涨/下跌/震荡/反弹
-	Sentiment     int       `json:"sentiment"`                           // 0-100 情绪分
-	BuyPrice1     float64   `json:"buy_price_1"`                         // 理想买入价
-	BuyPrice2     float64   `json:"buy_price_2"`                         // 二次买入价
-	StopLoss      float64   `json:"stop_loss"`                           // 止损位
-	TakeProfit    float64   `json:"take_profit"`                         // 止盈目标
-	Reason        string    `gorm:"type:text" json:"reason"`             // 涨停原因/关键事件
-	TradeDate     string    `gorm:"size:20;index:idx_sd_code_date" json:"trade_date"`
-	AnalyzedAt    time.Time `json:"analyzed_at"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	Code       string    `gorm:"size:20;index:idx_sd_code_date" json:"code"`
+	Name       string    `gorm:"size:100" json:"name"`
+	Price      float64   `json:"price"`
+	ChangePct  float64   `json:"change_pct"`
+	Insights   string    `gorm:"type:longtext" json:"insights"` // AI分析文本
+	Suggestion string    `gorm:"size:20" json:"suggestion"`     // 买入/卖出/观望/加仓
+	Trend      string    `gorm:"size:20" json:"trend"`          // 上涨/下跌/震荡/反弹
+	Sentiment  int       `json:"sentiment"`                     // 0-100 情绪分
+	BuyPrice1  float64   `json:"buy_price_1"`                   // 理想买入价
+	BuyPrice2  float64   `json:"buy_price_2"`                   // 二次买入价
+	StopLoss   float64   `json:"stop_loss"`                     // 止损位
+	TakeProfit float64   `json:"take_profit"`                   // 止盈目标
+	Reason     string    `gorm:"type:text" json:"reason"`       // 涨停原因/关键事件
+	TradeDate  string    `gorm:"size:20;index:idx_sd_code_date" json:"trade_date"`
+	AnalyzedAt time.Time `json:"analyzed_at"`
+	CreatedAt  time.Time `json:"created_at"`
 
 	// 不落库，仅返回给前端说明行情口径（腾讯实时源才有 QuoteTime）
 	QuoteTime   string `gorm:"-" json:"quote_time,omitempty"`
@@ -49,42 +55,42 @@ type StockDecision struct {
 
 // MarketReview stores daily market review
 type MarketReview struct {
-	ID            uint      `gorm:"primaryKey" json:"id"`
-	TradeDate     string    `gorm:"size:20;uniqueIndex" json:"trade_date"`
-	Summary       string    `gorm:"type:longtext" json:"summary"`         // 大盘总结
-	IndexSH       float64   `json:"index_sh"`                             // 上证
-	IndexSZ       float64   `json:"index_sz"`                             // 深证
-	IndexCYB      float64   `json:"index_cyb"`                            // 创业板
-	IndexSHPct    float64   `json:"index_sh_pct"`
-	IndexSZPct    float64   `json:"index_sz_pct"`
-	IndexCYBPct   float64   `json:"index_cyb_pct"`
-	UpCount       int       `json:"up_count"`
-	DownCount     int       `json:"down_count"`
-	LimitUp       int       `json:"limit_up"`
-	LimitDown     int       `json:"limit_down"`
-	FlatCount     int       `json:"flat_count"`
-	BrokenCount   int       `json:"broken_count"`
-	HighestBoard  int       `json:"highest_board"`
+	ID           uint    `gorm:"primaryKey" json:"id"`
+	TradeDate    string  `gorm:"size:20;uniqueIndex" json:"trade_date"`
+	Summary      string  `gorm:"type:longtext" json:"summary"` // 大盘总结
+	IndexSH      float64 `json:"index_sh"`                     // 上证
+	IndexSZ      float64 `json:"index_sz"`                     // 深证
+	IndexCYB     float64 `json:"index_cyb"`                    // 创业板
+	IndexSHPct   float64 `json:"index_sh_pct"`
+	IndexSZPct   float64 `json:"index_sz_pct"`
+	IndexCYBPct  float64 `json:"index_cyb_pct"`
+	UpCount      int     `json:"up_count"`
+	DownCount    int     `json:"down_count"`
+	LimitUp      int     `json:"limit_up"`
+	LimitDown    int     `json:"limit_down"`
+	FlatCount    int     `json:"flat_count"`
+	BrokenCount  int     `json:"broken_count"`
+	HighestBoard int     `json:"highest_board"`
 
 	// 图表用：三大指数近 N 日收盘 + 两市成交额 + 涨跌分布（不落库，读接口时按需计算）
-	IndexTrend   []gin.H `gorm:"-" json:"index_trend,omitempty"`
-	VolumeTrend  []gin.H `gorm:"-" json:"volume_trend,omitempty"`
-	Distribution []gin.H `gorm:"-" json:"distribution,omitempty"`
-	Suggestion    string    `gorm:"size:20" json:"suggestion"`            // 加仓/减仓/观望
-	MarketTrend   string    `gorm:"size:20" json:"market_trend"`          // 多头/空头/震荡
-	HotSectors    string    `gorm:"type:text" json:"hot_sectors"`         // 热点板块 JSON
-	CreatedAt     time.Time `json:"created_at"`
+	IndexTrend   []gin.H   `gorm:"-" json:"index_trend,omitempty"`
+	VolumeTrend  []gin.H   `gorm:"-" json:"volume_trend,omitempty"`
+	Distribution []gin.H   `gorm:"-" json:"distribution,omitempty"`
+	Suggestion   string    `gorm:"size:20" json:"suggestion"`    // 加仓/减仓/观望
+	MarketTrend  string    `gorm:"size:20" json:"market_trend"`  // 多头/空头/震荡
+	HotSectors   string    `gorm:"type:text" json:"hot_sectors"` // 热点板块 JSON
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // PushConfig stores push notification settings
 type PushConfig struct {
-	ID          uint      `gorm:"primaryKey" json:"id"`
-	Channel     string    `gorm:"size:50;uniqueIndex" json:"channel"` // wechat_work, feishu, email
-	Enabled     bool      `gorm:"default:false" json:"enabled"`
-	WebhookURL  string    `gorm:"size:500" json:"webhook_url"`
-	Extra       string    `gorm:"type:text" json:"extra"`  // JSON: email_to, email_from, smtp_host, etc.
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	Channel    string    `gorm:"size:50;uniqueIndex" json:"channel"` // email
+	Enabled    bool      `gorm:"default:false" json:"enabled"`
+	WebhookURL string    `gorm:"size:500" json:"webhook_url"` // 邮箱渠道存收件地址（逗号分隔多个）
+	Extra      string    `gorm:"type:text" json:"extra"`      // JSON: smtp_host, smtp_port, email_from, email_pass
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 func init() {
@@ -92,7 +98,9 @@ func init() {
 }
 
 // AutoMigrateDecisionModels migrates decision-related models
-func AutoMigrateDecisionModels(db interface{ AutoMigrate(dst ...interface{}) error }) {
+func AutoMigrateDecisionModels(db interface {
+	AutoMigrate(dst ...interface{}) error
+}) {
 	db.AutoMigrate(
 		&StockDecision{},
 		&MarketReview{},
@@ -254,10 +262,10 @@ func (h *Handler) RunMarketReview(c *gin.Context) {
 // GetPushConfigs handles GET /api/decision/push-configs
 func (h *Handler) GetPushConfigs(c *gin.Context) {
 	configs := make([]PushConfig, 0)
-	repository.DB.Find(&configs)
+	repository.DB.Where("channel = ?", "email").Find(&configs)
 
 	// Ensure default channels exist
-	channels := []string{"wechat_work", "feishu", "email"}
+	channels := []string{"email"}
 	for _, ch := range channels {
 		found := false
 		for _, cfg := range configs {
@@ -279,10 +287,14 @@ func (h *Handler) GetPushConfigs(c *gin.Context) {
 // UpdatePushConfig handles PUT /api/decision/push-configs/:channel
 func (h *Handler) UpdatePushConfig(c *gin.Context) {
 	channel := c.Param("channel")
+	if channel != "email" {
+		response.Error(c, 400, "不支持的推送渠道")
+		return
+	}
 	var body struct {
-		Enabled    bool   `json:"enabled"`
-		WebhookURL string `json:"webhook_url"`
-		Extra      string `json:"extra"`
+		Enabled    *bool   `json:"enabled"`
+		WebhookURL *string `json:"webhook_url"`
+		Extra      *string `json:"extra"`
 	}
 	if err := c.BindJSON(&body); err != nil {
 		response.Error(c, 400, "参数错误")
@@ -295,11 +307,20 @@ func (h *Handler) UpdatePushConfig(c *gin.Context) {
 		repository.DB.Create(&config)
 	}
 
-	repository.DB.Model(&config).Updates(map[string]interface{}{
-		"enabled":     body.Enabled,
-		"webhook_url": body.WebhookURL,
-		"extra":       body.Extra,
-	})
+	// 只更新请求里出现的字段，避免保存模板时把邮箱/SMTP 配置清空
+	updates := map[string]interface{}{}
+	if body.Enabled != nil {
+		updates["enabled"] = *body.Enabled
+	}
+	if body.WebhookURL != nil {
+		updates["webhook_url"] = *body.WebhookURL
+	}
+	if body.Extra != nil {
+		updates["extra"] = *body.Extra
+	}
+	if len(updates) > 0 {
+		repository.DB.Model(&config).Updates(updates)
+	}
 
 	// Reload to return fresh data
 	repository.DB.Where("channel = ?", channel).First(&config)
@@ -1515,71 +1536,274 @@ func generateMarketReview() MarketReview {
 // ==================== Push Notification ====================
 
 func sendTestNotification(config PushConfig) error {
-	message := fmt.Sprintf("【A股买卖决策系统】推送测试成功！\n时间: %s\n渠道: %s",
+	message := fmt.Sprintf("SMTP 配置验证成功，这是一封测试邮件。\n\n- 时间: %s\n- 渠道: %s",
 		time.Now().Format("2006-01-02 15:04:05"), config.Channel)
 
-	switch config.Channel {
-	case "wechat_work":
-		return sendWeChatWorkMessage(config.WebhookURL, message)
-	case "feishu":
-		return sendFeishuMessage(config.WebhookURL, message)
-	case "email":
-		return sendEmailMessage(config, message)
+	if config.Channel != "email" {
+		return fmt.Errorf("未知推送渠道: %s", config.Channel)
 	}
-	return fmt.Errorf("未知推送渠道: %s", config.Channel)
+	return sendEmailMessage(config, message, true)
 }
 
-func sendWeChatWorkMessage(webhookURL, message string) error {
-	if webhookURL == "" {
-		return fmt.Errorf("企业微信Webhook URL未配置")
+// buildEmailContent 生成固定版式：标题 + 收盘说明 + 三张截图
+func buildEmailContent(config PushConfig, message string, isTest bool, shots []dashboardShot) (subject, plain, html string) {
+	dateStr := time.Now().Format("2006-01-02")
+
+	var sb strings.Builder
+	if isTest {
+		subject = "【QuantMind】邮件推送测试"
+		sb.WriteString(fmt.Sprintf("## 【%s】收盘看板\n\n这是一封测试邮件，用于验证 SMTP 配置。\n", dateStr))
+	} else {
+		subject = fmt.Sprintf("【QuantMind】%s 收盘看板", dateStr)
+		sb.WriteString(fmt.Sprintf("## 【%s】收盘看板\n\n%s\n\n", dateStr, message))
 	}
-	body := map[string]interface{}{
-		"msgtype": "text",
-		"text": map[string]string{
-			"content": message,
-		},
+	for i := range shots {
+		sb.WriteString(fmt.Sprintf("**%s**\n\n{{SHOT%d}}\n\n", shots[i].Caption, i))
 	}
-	jsonBody, _ := json.Marshal(body)
-	resp, err := http.Post(webhookURL, "application/json", strings.NewReader(string(jsonBody)))
+
+	mdSrc := sb.String()
+	md := goldmark.New()
+	var buf bytes.Buffer
+	if err := md.Convert([]byte(mdSrc), &buf); err != nil {
+		html = "<pre>" + htmlEscape(mdSrc) + "</pre>"
+	} else {
+		html = buf.String()
+	}
+	for i, s := range shots {
+		img := `<img src="cid:` + s.CID + `" alt="` + htmlEscape(s.Caption) + `" style="width:100%;border:1px solid #e5e7eb;border-radius:8px;display:block">`
+		for _, token := range []string{"<p>{{SHOT" + fmt.Sprint(i) + "}}</p>", "{{SHOT" + fmt.Sprint(i) + "}}"} {
+			html = strings.Replace(html, token, img, 1)
+		}
+	}
+
+	// 纯文本版
+	var pt strings.Builder
+	if isTest {
+		pt.WriteString(fmt.Sprintf("【%s】收盘看板\n\n这是一封测试邮件，用于验证 SMTP 配置。\n", dateStr))
+	} else {
+		pt.WriteString(fmt.Sprintf("【%s】收盘看板\n\n%s\n", dateStr, message))
+	}
+	for _, s := range shots {
+		pt.WriteString("\n" + s.Caption + "\n[截图]\n")
+	}
+	plain = pt.String()
+
+	html = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;line-height:1.7;color:#1f2328;max-width:1000px;margin:0 auto;padding:8px 4px">` + html + `</div>`
+	return subject, plain, html
+}
+
+func htmlEscape(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+	return r.Replace(s)
+}
+
+// writeBase64Body 按 RFC 5321 每行 76 字符折行（smtp.Data 限制单行 ≤ 998 octets）
+func writeBase64Body(b *strings.Builder, data []byte) {
+	enc := base64.StdEncoding.EncodeToString(data)
+	const width = 76
+	for len(enc) > width {
+		b.WriteString(enc[:width])
+		b.WriteString("\r\n")
+		enc = enc[width:]
+	}
+	b.WriteString(enc)
+	b.WriteString("\r\n")
+}
+
+func sendEmailMessage(config PushConfig, message string, isTest bool) error {
+	return sendEmailMessageWithImages(config, message, isTest, nil)
+}
+
+type emailEnvelope struct {
+	From       string
+	Pass       string
+	Recipients []string
+	Host       string
+	Port       string
+	Raw        string
+}
+
+func buildEmailMessage(config PushConfig, message string, isTest bool, shots []dashboardShot) (emailEnvelope, error) {
+	to := strings.TrimSpace(config.WebhookURL)
+	if to == "" {
+		return emailEnvelope{}, fmt.Errorf("收件邮箱未配置")
+	}
+	if strings.TrimSpace(config.Extra) == "" {
+		return emailEnvelope{}, fmt.Errorf("SMTP配置信息未填写")
+	}
+
+	// 兼容 smtp_port 写成字符串 "465" 或数字 465 两种 JSON 形式
+	var raw struct {
+		SMTPHost  string      `json:"smtp_host"`
+		SMTPPort  interface{} `json:"smtp_port"`
+		EmailFrom string      `json:"email_from"`
+		EmailPass string      `json:"email_pass"`
+	}
+	if err := json.Unmarshal([]byte(config.Extra), &raw); err != nil {
+		return emailEnvelope{}, fmt.Errorf("SMTP配置JSON解析失败: %v", err)
+	}
+
+	host := strings.TrimSpace(raw.SMTPHost)
+	from := strings.TrimSpace(raw.EmailFrom)
+	pass := raw.EmailPass
+	port := "465"
+	if raw.SMTPPort != nil {
+		if p := strings.TrimSpace(fmt.Sprint(raw.SMTPPort)); p != "" {
+			port = p
+		}
+	}
+	if host == "" || from == "" || pass == "" {
+		return emailEnvelope{}, fmt.Errorf("SMTP配置不完整（需要 smtp_host / email_from / email_pass）")
+	}
+
+	// 支持多个收件人：按逗号 / 分号拆分并去重
+	recipients := []string{}
+	seen := map[string]bool{}
+	for _, part := range strings.FieldsFunc(to, func(r rune) bool { return r == ',' || r == ';' || r == '，' || r == '；' || r == ' ' }) {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		key := strings.ToLower(p)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		recipients = append(recipients, p)
+	}
+	if len(recipients) == 0 {
+		return emailEnvelope{}, fmt.Errorf("收件邮箱未配置")
+	}
+
+	subject, plain, html := buildEmailContent(config, message, isTest, shots)
+	subjectEnc := "=?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte(subject)) + "?="
+	boundary := fmt.Sprintf("qm-%d", time.Now().UnixNano())
+
+	var msg strings.Builder
+	msg.WriteString("From: " + from + "\r\n")
+	msg.WriteString("To: " + strings.Join(recipients, ", ") + "\r\n")
+	msg.WriteString("Subject: " + subjectEnc + "\r\n")
+	msg.WriteString("MIME-Version: 1.0\r\n")
+
+	if len(shots) == 0 {
+		msg.WriteString("Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n")
+		msg.WriteString("\r\n")
+		msg.WriteString("--" + boundary + "\r\n")
+		msg.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
+		msg.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		writeBase64Body(&msg, []byte(plain))
+		msg.WriteString("--" + boundary + "\r\n")
+		msg.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
+		msg.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		writeBase64Body(&msg, []byte(html))
+		msg.WriteString("--" + boundary + "--\r\n")
+	} else {
+		// multipart/related：正文 alternative + inline 截图（cid）
+		altBoundary := boundary + "-alt"
+		msg.WriteString("Content-Type: multipart/related; boundary=\"" + boundary + "\"; type=\"multipart/alternative\"\r\n")
+		msg.WriteString("\r\n")
+		msg.WriteString("--" + boundary + "\r\n")
+		msg.WriteString("Content-Type: multipart/alternative; boundary=\"" + altBoundary + "\"\r\n")
+		msg.WriteString("\r\n")
+		msg.WriteString("--" + altBoundary + "\r\n")
+		msg.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
+		msg.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		writeBase64Body(&msg, []byte(plain))
+		msg.WriteString("--" + altBoundary + "\r\n")
+		msg.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
+		msg.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		writeBase64Body(&msg, []byte(html))
+		msg.WriteString("--" + altBoundary + "--\r\n")
+		for _, s := range shots {
+			msg.WriteString("--" + boundary + "\r\n")
+			msg.WriteString("Content-Type: image/png; name=\"" + s.Filename + "\"\r\n")
+			msg.WriteString("Content-Transfer-Encoding: base64\r\n")
+			msg.WriteString("Content-ID: <" + s.CID + ">\r\n")
+			msg.WriteString("Content-Disposition: inline; filename=\"" + s.Filename + "\"\r\n\r\n")
+			writeBase64Body(&msg, s.Data)
+		}
+		msg.WriteString("--" + boundary + "--\r\n")
+	}
+
+	return emailEnvelope{From: from, Pass: pass, Recipients: recipients, Host: host, Port: port, Raw: msg.String()}, nil
+}
+
+func sendEmailMessageWithImages(config PushConfig, message string, isTest bool, shots []dashboardShot) error {
+	env, err := buildEmailMessage(config, message, isTest, shots)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("企业微信返回状态码: %d", resp.StatusCode)
-	}
-	return nil
-}
+	from := env.From
+	pass := env.Pass
+	recipients := env.Recipients
+	host := env.Host
+	port := env.Port
 
-func sendFeishuMessage(webhookURL, message string) error {
-	if webhookURL == "" {
-		return fmt.Errorf("飞书Webhook URL未配置")
+	addr := net.JoinHostPort(host, port)
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	tlsCfg := &tls.Config{ServerName: host}
+
+	var client *smtp.Client
+	// 465/994 为隐式 SSL（SMTPS）；其余端口按明文连接后尝试 STARTTLS
+	if port == "465" || port == "994" {
+		conn, err := tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
+		if err != nil {
+			return fmt.Errorf("连接SMTP服务器 %s 失败: %v", addr, err)
+		}
+		c, err := smtp.NewClient(conn, host)
+		if err != nil {
+			conn.Close()
+			return fmt.Errorf("初始化SMTP客户端失败: %v", err)
+		}
+		client = c
+	} else {
+		conn, err := dialer.Dial("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("连接SMTP服务器 %s 失败: %v", addr, err)
+		}
+		c, err := smtp.NewClient(conn, host)
+		if err != nil {
+			conn.Close()
+			return fmt.Errorf("初始化SMTP客户端失败: %v", err)
+		}
+		if ok, _ := c.Extension("STARTTLS"); ok {
+			if err := c.StartTLS(tlsCfg); err != nil {
+				c.Close()
+				return fmt.Errorf("STARTTLS失败: %v", err)
+			}
+		}
+		client = c
 	}
-	body := map[string]interface{}{
-		"msg_type": "text",
-		"content": map[string]string{
-			"text": message,
-		},
+	defer client.Close()
+
+	if ok, _ := client.Extension("AUTH"); ok {
+		if err := client.Auth(smtp.PlainAuth("", from, pass, host)); err != nil {
+			return fmt.Errorf("SMTP登录失败（请确认使用邮箱授权码而非登录密码）: %v", err)
+		}
 	}
-	jsonBody, _ := json.Marshal(body)
-	resp, err := http.Post(webhookURL, "application/json", strings.NewReader(string(jsonBody)))
+
+	if err := client.Mail(from); err != nil {
+		return fmt.Errorf("设置发件人失败: %v", err)
+	}
+	for _, rcpt := range recipients {
+		if err := client.Rcpt(rcpt); err != nil {
+			return fmt.Errorf("设置收件人 %s 失败: %v", rcpt, err)
+		}
+	}
+	w, err := client.Data()
 	if err != nil {
-		return err
+		return fmt.Errorf("准备邮件正文失败: %v", err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("飞书返回状态码: %d", resp.StatusCode)
+	if _, err := w.Write([]byte(env.Raw)); err != nil {
+		w.Close()
+		return fmt.Errorf("写入邮件正文失败: %v", err)
 	}
-	return nil
-}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("发送邮件失败: %v", err)
+	}
+	_ = client.Quit()
 
-func sendEmailMessage(config PushConfig, message string) error {
-	// Email sending would require SMTP - just validate config exists
-	if config.Extra == "" {
-		return fmt.Errorf("邮箱配置信息未填写")
-	}
-	log.Printf("[Push] Email notification would be sent: %s", message[:min(100, len(message))])
-	// TODO: Implement SMTP sending
+	log.Printf("[Push] Email sent to %s via %s:%s", strings.Join(recipients, ","), host, port)
 	return nil
 }
 

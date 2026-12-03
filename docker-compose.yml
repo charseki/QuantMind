@@ -67,6 +67,7 @@ services:
       TUSHARE_TOKEN: "${TUSHARE_TOKEN:-}"
       AI_DECISION_API_KEY: "${AI_DECISION_API_KEY:-}"
       AKSHARE_SERVICE_URL: "http://akshare:9090"
+      SCREENSHOT_SERVICE_URL: "http://screenshot:9090"
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -124,6 +125,26 @@ services:
     dns:
       - 223.5.5.5
       - 8.8.8.8
+
+  # 看板模块截图（收盘邮件用）：无头 Chromium + Selenium
+  screenshot:
+    build:
+      context: ./backend/screenshot_service
+      dockerfile: Dockerfile
+      network: host
+    container_name: quantmind-screenshot
+    environment:
+      TZ: Asia/Shanghai
+      DASHBOARD_URL: "http://frontend/"
+    networks:
+      - quantmind-net
+    shm_size: "1gb"
+    restart: unless-stopped
+    dns:
+      - 223.5.5.5
+      - 8.8.8.8
+    depends_on:
+      - frontend
 
 volumes:
   mysql_data:

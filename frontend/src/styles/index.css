@@ -215,3 +215,25 @@ body {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Markdown preview (邮件模板) */
+.md-preview { font-size: 14px; line-height: 1.75; color: #1f2328; word-break: break-word; }
+.md-preview h1, .md-preview h2, .md-preview h3 { font-weight: 600; margin: 0 0 10px; line-height: 1.4; }
+.md-preview h1 { font-size: 20px; }
+.md-preview h2 { font-size: 17px; }
+.md-preview h3 { font-size: 15px; }
+.md-preview p { margin: 0 0 10px; }
+.md-preview ul, .md-preview ol { margin: 0 0 10px; padding-left: 1.4em; }
+.md-preview ul { list-style: disc; }
+.md-preview ol { list-style: decimal; }
+.md-preview li { margin: 2px 0; }
+.md-preview strong { font-weight: 600; }
+.md-preview a { color: #513CC8; text-decoration: underline; }
+.md-preview code { background: #f1f3f5; padding: 1px 5px; border-radius: 4px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.md-preview pre { background: #f6f8fa; padding: 12px 14px; border-radius: 8px; overflow-x: auto; margin: 0 0 10px; }
+.md-preview pre code { background: none; padding: 0; font-size: 12px; }
+.md-preview blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 3px solid #e5e7eb; color: #57606a; }
+.md-preview hr { border: none; border-top: 1px solid #e5e7eb; margin: 14px 0; }
+.md-preview table { border-collapse: collapse; margin: 0 0 10px; font-size: 13px; }
+.md-preview th, .md-preview td { border: 1px solid #e5e7eb; padding: 5px 9px; text-align: left; }
+.md-preview th { background: #f6f8fa; font-weight: 600; }

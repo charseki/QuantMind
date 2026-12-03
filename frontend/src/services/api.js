@@ -188,6 +188,7 @@ export const runMarketReview = () => api.post('/decision/market-review')
 export const getPushConfigs = () => api.get('/decision/push-configs')
 export const updatePushConfig = (channel, data) => api.put(`/decision/push-configs/${channel}`, data)
 export const testPushNotification = (channel) => api.post(`/decision/push-test/${channel}`)
+export const sendDailyEmail = () => api.post('/decision/push-daily', {}, { timeout: 300000 })
 export const getStockNews = (params) => api.get('/decision/news', { params })
 
 // 大雄精选 (Xiaofan Select)

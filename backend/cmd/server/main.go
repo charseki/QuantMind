@@ -63,6 +63,9 @@ func main() {
 	// 板块排行：涨速采样 + 收盘快照 + 历史补齐
 	handler.StartBoardRankWorker()
 
+	// 收盘看板邮件：交易日 15:05 截图并发送
+	handler.StartDailyEmailScheduler()
+
 	// Start AkShare Python microservice as fallback data source
 	go startAkShareService()
 
@@ -245,6 +248,7 @@ func main() {
 		admin.Use(middleware.AdminMiddleware())
 		{
 			admin.GET("/users", h.ListUsers)
+			admin.POST("/decision/push-daily", h.PushDailyEmail) // 手动触发收盘看板邮件（测试用）
 			admin.POST("/users", h.CreateUser)
 			admin.PUT("/users/:id", h.UpdateUser)
 			admin.DELETE("/users/:id", h.DeleteUser)

@@ -641,6 +641,13 @@ export default function DashboardPage() {
     : [{ key: '1030', label: '10:30' }, { key: '1130', label: '11:30' }, { key: '1400', label: '14:00' }, { key: '1500', label: '15:00' }]
   const amountSeries = amountAnalysis?.series
   const hasAmountSeries = !!amountSeries?.times?.length
+
+  // 截图就绪标记：数据已加载且行情日期为所选交易日（收盘邮件据此判断，避免截到空数据）
+  const todayCompact = date.replace(/-/g, '')
+  const normDate = (v) => String(v || '').replace(/-/g, '')
+  const overviewReady = indices.length > 0 && distribution.some(d => (d.value || 0) > 0) && normDate(overview?.trade_date) === todayCompact
+  const amountReady = !!amountAnalysis && hasAmountSeries && normDate(amountAnalysis.trade_date) === todayCompact
+  const heatReady = sectors.length > 0 && finalConceptData.length > 0 && normDate(overview?.trade_date) === todayCompact
   const amountChartData = hasAmountSeries
     ? amountSeries.times.map((t, i) => {
         const today = amountSeries.today?.[i] ?? null
@@ -820,7 +827,7 @@ export default function DashboardPage() {
       </div>
 
       {/* ==================== 大盘速览 ==================== */}
-      <div className="glass-card p-4">
+      <div id="dash-overview" data-ready={overviewReady ? '1' : '0'} className="glass-card p-4">
         <h3 className="text-sm font-semibold mb-3 flex items-center gap-2 text-gray-800">
           <TrendingUp size={16} style={{ color: '#513CC8' }} /> 大盘速览
           {overview?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({fmtDate(overview.trade_date)})</span>}
@@ -924,7 +931,7 @@ export default function DashboardPage() {
       <IntradayAnomaly tradeDate={date} />
 
       {/* ==================== 成交分析 ==================== */}
-      <div className="glass-card p-4">
+      <div id="dash-amount" data-ready={amountReady ? '1' : '0'} className="glass-card p-4">
         <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
           <h3 className="text-sm font-semibold flex items-center gap-2 text-gray-800">
             <Activity size={16} style={{ color: '#513CC8' }} /> 成交分析
@@ -1591,7 +1598,7 @@ export default function DashboardPage() {
       </div>
 
       {/* ==================== Row 4: 热力板块 + 热力概念 ==================== */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-3" style={{ alignItems: 'stretch' }}>
+      <div id="dash-heat" data-ready={heatReady ? '1' : '0'} className="grid grid-cols-1 md:grid-cols-12 gap-3" style={{ alignItems: 'stretch' }}>
         <div className="col-span-1 md:col-span-6 glass-card p-3 md:p-4 flex flex-col">
           <h3 className="text-sm font-semibold mb-3 flex items-center gap-2 text-gray-800"><Flame size={16} style={{ color: '#513CC8' }} /> 热力板块 {overview?.trade_date && <span className="text-[10px] text-gray-400 font-normal ml-1">({fmtDate(overview.trade_date)})</span>} <span className="text-[10px] text-gray-400 font-normal">({sectorHeatTotal || sectors.length}个)</span></h3>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-1.5 flex-1">

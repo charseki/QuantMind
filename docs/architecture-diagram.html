@@ -115,6 +115,17 @@
   .module-body.five .feature-card:nth-child(5) {
     grid-column: 4 / span 2;
   }
+
+  /* 7 卡片模块：3 + 3 + 1（末张居中） */
+  .module-body.seven {
+    grid-template-columns: repeat(6, 1fr);
+  }
+  .module-body.seven .feature-card {
+    grid-column: span 2;
+  }
+  .module-body.seven .feature-card:nth-child(7) {
+    grid-column: 3 / span 2;
+  }
   .feature-card {
     background: #FFFFFF;
     border: 1px solid #E8E5F3;
@@ -318,13 +329,14 @@
         <div class="icon">🛡️</div>
         平台管理
       </div>
-      <div class="module-body">
+      <div class="module-body seven">
         <div class="feature-card">JWT 认证<div class="sub">Bearer Token</div></div>
         <div class="feature-card">RBAC 权限<div class="sub">Admin / User</div></div>
         <div class="feature-card">审计日志<div class="sub">全链路追踪</div></div>
         <div class="feature-card">AI 模型管理<div class="sub">12家供应商配置</div></div>
         <div class="feature-card">用户管理<div class="sub">创建·编辑·删除</div></div>
-        <div class="feature-card">系统设置<div class="sub">Tushare·通知</div></div>
+        <div class="feature-card">系统设置<div class="sub">Tushare·邮箱推送</div></div>
+        <div class="feature-card">收盘看板邮件<div class="sub">15:05·三图快照</div></div>
       </div>
     </div>
   </div>
@@ -356,7 +368,7 @@
     <div class="tech-card">
       <div class="label">部署</div>
       <div class="value">Docker Compose</div>
-      <div class="desc">5服务 · Nginx反向代理</div>
+      <div class="desc">6服务 · Nginx反向代理</div>
     </div>
   </div>
 </div>
