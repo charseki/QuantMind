@@ -39,6 +39,49 @@ const collectShotCount = 3
 var dailyEmailMutex sync.Mutex
 var lastDailyEmailAt time.Time
 
+// 手动发送任务状态（前端点击后立即返回，再轮询这里）
+type dailyEmailJob struct {
+	mu          sync.Mutex
+	running     bool
+	startedAt   time.Time
+	finishedAt  time.Time
+	lastSuccess bool
+	lastError   string
+}
+
+var dailyJob dailyEmailJob
+
+// startDailyEmailAsync 启动一次异步发送；已有任务在跑时返回 false
+func startDailyEmailAsync(force bool) bool {
+	dailyJob.mu.Lock()
+	if dailyJob.running {
+		dailyJob.mu.Unlock()
+		return false
+	}
+	dailyJob.running = true
+	dailyJob.startedAt = time.Now()
+	dailyJob.lastSuccess = false
+	dailyJob.lastError = ""
+	dailyJob.mu.Unlock()
+
+	go func() {
+		err := runDailyDashboardEmail(force)
+
+		dailyJob.mu.Lock()
+		dailyJob.running = false
+		dailyJob.finishedAt = time.Now()
+		if err != nil {
+			dailyJob.lastSuccess = false
+			dailyJob.lastError = err.Error()
+		} else {
+			dailyJob.lastSuccess = true
+			dailyJob.lastError = ""
+		}
+		dailyJob.mu.Unlock()
+	}()
+	return true
+}
+
 func screenshotServiceURL() string {
 	if v := strings.TrimSpace(os.Getenv("SCREENSHOT_SERVICE_URL")); v != "" {
 		return strings.TrimRight(v, "/")
@@ -163,12 +206,32 @@ func runDailyDashboardEmail(force bool) error {
 }
 
 // PushDailyEmail handles POST /api/decision/push-daily（管理员手动触发，忽略启用开关）
+// 立即返回，避免浏览器/代理在 20~90 秒的截图发送期间超时；结果通过 /push-daily/status 查询。
 func (h *Handler) PushDailyEmail(c *gin.Context) {
-	if err := runDailyDashboardEmail(true); err != nil {
-		response.Error(c, 500, fmt.Sprintf("收盘看板邮件发送失败: %v", err))
+	if !startDailyEmailAsync(true) {
+		response.Error(c, 409, "复盘邮件正在发送中，请稍候")
 		return
 	}
-	response.Success(c, gin.H{"message": "收盘看板邮件已发送"})
+	response.Success(c, gin.H{"message": "已开始发送复盘邮件"})
+}
+
+// GetDailyEmailStatus handles GET /api/decision/push-daily/status
+func (h *Handler) GetDailyEmailStatus(c *gin.Context) {
+	dailyJob.mu.Lock()
+	defer dailyJob.mu.Unlock()
+
+	resp := gin.H{
+		"running":      dailyJob.running,
+		"last_success": dailyJob.lastSuccess,
+		"last_error":   dailyJob.lastError,
+	}
+	if !dailyJob.startedAt.IsZero() {
+		resp["started_at"] = dailyJob.startedAt.Format("2006-01-02 15:04:05")
+	}
+	if !dailyJob.finishedAt.IsZero() {
+		resp["finished_at"] = dailyJob.finishedAt.Format("2006-01-02 15:04:05")
+	}
+	response.Success(c, resp)
 }
 
 // StartDailyEmailScheduler 每交易日 15:05（Asia/Shanghai）发送收盘看板邮件
@@ -194,11 +257,9 @@ func StartDailyEmailScheduler() {
 				continue
 			}
 			log.Printf("[DailyEmail] 定时触发 %s", now.Format("2006-01-02 15:04"))
-			go func() {
-				if err := runDailyDashboardEmail(false); err != nil {
-					log.Printf("[DailyEmail] 发送失败: %v", err)
-				}
-			}()
+			if !startDailyEmailAsync(false) {
+				log.Println("[DailyEmail] 已有发送任务在执行，跳过本轮定时")
+			}
 		}
 	}()
 }

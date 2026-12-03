@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { getSystemSettings, updateSystemSettings, listAIProviders, createAIProvider, updateAIProvider, testAIProvider, getPushConfigs, updatePushConfig, testPushNotification, sendDailyEmail, getDataSourceStatus } from '../services/api'
+import { getSystemSettings, updateSystemSettings, listAIProviders, createAIProvider, updateAIProvider, testAIProvider, getPushConfigs, updatePushConfig, testPushNotification, sendDailyEmail, getDailyEmailStatus, getDataSourceStatus } from '../services/api'
 import { Settings, Key, Database, Save, Eye, EyeOff, CheckCircle, AlertCircle, RefreshCw, Brain, Bell, Send, Mail, FileText, Plus, Trash2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 
@@ -162,14 +162,32 @@ export default function SettingsPage() {
     }
   }
 
-  // 发送复盘邮件：发送与收盘邮件完全一致的正文（含三张当天截图）
+  // 发送复盘邮件：立即返回，再轮询任务状态；避免长请求被浏览器/代理判成网络失败
   const handleBodyTest = async () => {
     try {
       await sendDailyEmail()
-      toast.success('复盘邮件已发送')
+      toast.success('已开始发送，完成后会提示')
     } catch (e) {
-      toast.error('复盘邮件发送失败: ' + (e.response?.data?.message || '网络错误'))
+      toast.error('复盘邮件启动失败: ' + (e.response?.data?.message || '网络错误'))
+      return
     }
+
+    const deadline = Date.now() + 10 * 60 * 1000
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 3000))
+      try {
+        const res = await getDailyEmailStatus()
+        const st = res?.data || {}
+        if (!st.running) {
+          if (st.last_success) toast.success('复盘邮件已发送')
+          else toast.error('复盘邮件发送失败: ' + (st.last_error || '未知错误'))
+          return
+        }
+      } catch (e) {
+        // 状态查询偶发失败不打断，继续轮询
+      }
+    }
+    toast.error('复盘邮件发送超时，请查看服务日志')
   }
 
   // Determine config status

@@ -249,6 +249,7 @@ func main() {
 		{
 			admin.GET("/users", h.ListUsers)
 			admin.POST("/decision/push-daily", h.PushDailyEmail) // 手动触发收盘看板邮件（测试用）
+			admin.GET("/decision/push-daily/status", h.GetDailyEmailStatus)
 			admin.POST("/users", h.CreateUser)
 			admin.PUT("/users/:id", h.UpdateUser)
 			admin.DELETE("/users/:id", h.DeleteUser)
