@@ -557,6 +557,17 @@ func rtRefresh() *realtimeSnapshot {
 	return snap
 }
 
+// rtPollingAllowed 20 秒全市场轮询只在交易日 09:00–17:00 开启。
+// 17:00 后行情已定格，17:00 的收盘快照任务会拉最后一次并落库，之后不再打新浪/腾讯。
+func rtPollingAllowed(t time.Time) bool {
+	t = t.In(cstZone)
+	if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
+		return false
+	}
+	mins := t.Hour()*60 + t.Minute()
+	return mins >= 9*60 && mins <= 17*60
+}
+
 // getRealtimeSnapshot 缓存 20 秒；过期时先返回旧值并异步刷新，只有首个请求需要同步等待。
 func getRealtimeSnapshot() *realtimeSnapshot {
 	rtMu.Lock()
@@ -569,6 +580,27 @@ func getRealtimeSnapshot() *realtimeSnapshot {
 	}
 	if busy {
 		return cached
+	}
+
+	// 17:00 后 / 夜间 / 周末不再主动轮询：有缓存直接返回（收盘定格值），
+	// 没缓存只做一次性同步刷新，不启动 20 秒循环。
+	if !rtPollingAllowed(time.Now()) {
+		if cached != nil {
+			return cached
+		}
+		rtMu.Lock()
+		if rtRefreshing {
+			rtMu.Unlock()
+			return nil
+		}
+		rtRefreshing = true
+		rtMu.Unlock()
+		defer func() {
+			rtMu.Lock()
+			rtRefreshing = false
+			rtMu.Unlock()
+		}()
+		return rtRefresh()
 	}
 
 	rtMu.Lock()
@@ -605,6 +637,11 @@ func rtStartWarmLoop() {
 		go func() {
 			for {
 				time.Sleep(20 * time.Second)
+				if !rtPollingAllowed(time.Now()) {
+					// 收盘后/夜间/周末：不再每 20 秒打上游
+					time.Sleep(30 * time.Second)
+					continue
+				}
 				rtMu.Lock()
 				stale := rtCache == nil || time.Since(rtStamp) >= rtSnapTTL
 				busy := rtRefreshing

@@ -33,7 +33,7 @@ export default function Sidebar() {
   const groups = [...new Set(menuItems.map(i => i.group))]
 
   const sidebarContent = (
-    <div className="h-full flex flex-col mobile-safe-top mobile-safe-bottom" style={{ background: '#FFFFFF' }}>
+    <div className="h-full flex flex-col" style={{ background: '#FFFFFF' }}>
       
       {/* Logo */}
       <div className="flex items-center justify-between p-4 border-b border-gray-100">
@@ -62,7 +62,7 @@ export default function Sidebar() {
       </div>
 
       {/* Menu */}
-      <div className="flex-1 overflow-y-auto py-2">
+      <div className="flex-1 overflow-y-auto py-2 sidebar-scroll">
         {groups.map(group => (
           <div key={group}>
             {(!sidebarCollapsed || mobileMenuOpen) && (
@@ -134,8 +134,9 @@ export default function Sidebar() {
       )}
 
       {/* Mobile Sidebar Drawer */}
-      <div className={`md:hidden fixed inset-y-0 left-0 z-50 w-72 transform transition-transform duration-300 ease-in-out shadow-2xl
-        ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+      <div className={`md:hidden fixed inset-y-0 left-0 z-50 w-72 bg-white transform transition-transform duration-300 ease-in-out shadow-2xl
+        ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}
+        style={{ paddingTop: 'env(safe-area-inset-top, 0px)', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}>
         {sidebarContent}
       </div>
     </>

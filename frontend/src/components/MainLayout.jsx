@@ -23,6 +23,7 @@ import MasterJudgePage from '../pages/MasterJudgePage'
 import XiaofanSelectPage from '../pages/XiaofanSelectPage'
 import JinCeCompassPage from '../pages/JinCeCompassPage'
 import InvestmentNewsPage from '../pages/InvestmentNewsPage'
+import { Menu } from 'lucide-react'
 const pageMap = {
   'dashboard': DashboardPage,
   'realtime': RealtimePage,
@@ -71,15 +72,21 @@ const pageTitles = {
 }
 
 export default function MainLayout() {
-  const { currentPage } = useStore()
+  const { currentPage, toggleMobileMenu } = useStore()
   const PageComponent = pageMap[currentPage] || DashboardPage
 
   return (
     <div className="flex h-screen h-[100dvh] w-screen overflow-hidden">
       <Sidebar />
       <div className="flex-1 overflow-hidden flex flex-col">
-        {/* Mobile Header —— 菜单入口统一放在底部导航的「菜单」tab */}
+        {/* Mobile Header */}
         <div className="md:hidden mobile-safe-top flex items-center px-3 py-2.5 border-b border-gray-200 bg-white/95 backdrop-blur-md sticky top-0 z-30">
+          <button 
+            onClick={toggleMobileMenu}
+            className="w-9 h-9 flex items-center justify-center rounded-lg text-gray-600 hover:text-[#513CC8] hover:bg-[#F0EDFA] transition flex-shrink-0"
+          >
+            <Menu size={20} />
+          </button>
           <div className="flex-1 flex items-center justify-center gap-1.5">
             <div className="w-6 h-6 rounded-md flex items-center justify-center"
               style={{ background: '#513CC8' }}>
@@ -92,6 +99,7 @@ export default function MainLayout() {
               {pageTitles[currentPage] || 'QuantMind'}
             </span>
           </div>
+          <div className="w-9 h-9 flex-shrink-0" /> {/* Symmetric spacer matching menu button */}
         </div>
 
         {/* Page Content */}

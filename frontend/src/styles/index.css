@@ -133,6 +133,10 @@ body {
   .mobile-page-pad { padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px)); }
 }
 
+/* 侧边栏菜单：不显示滚动条（避免桌面端窗口高度略小时出现滚动条；仍可滚轮/触摸滚动） */
+.sidebar-scroll { scrollbar-width: none; -ms-overflow-style: none; }
+.sidebar-scroll::-webkit-scrollbar { width: 0; height: 0; display: none; }
+
 /* Touch optimization - larger tap targets on mobile */
 @media (max-width: 767px) {
   /* Prevent iOS zoom on input focus */

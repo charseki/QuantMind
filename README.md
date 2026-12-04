@@ -38,6 +38,7 @@
 |------|------|
 | **多源行情引擎** | AkShare(同花顺) → 腾讯 → 新浪 → Tushare → 东财（仅历史兼容）→ 本地库，逐级回退，单源故障不影响出数 |
 | **盘中实时快照** | 腾讯 `qt.gtimg.cn` 主源 + 新浪批量备源，5500+ 只全市场 5 秒内取完，涨跌家数 / 分布 / 涨停 / 炸板实时计算 |
+| **收盘后读库** | 交易日 17:00:05 把 12 个看板接口的收盘结果写入 `dashboard_snapshots`，17:00 后直接读库并停止 20 秒全市场轮询；周末 / 节假日读最近交易日快照，历史日期逻辑不变 |
 | **统一实时口径** | 看板大屏、实时行情、买卖决策共用实时源，接口返回 `data_mode` / `as_of`，页面显示「实时 + 行情时间」角标 |
 | **AI 智能体** | 4 个基于 Hermes Agent 协议的专业智能体，支持 16 项技能和工具调用 |
 | **量化策略** | 9 套循证策略，含完整评分体系和阈值规则，附数据来源文档 |
@@ -112,9 +113,18 @@
 │      ↓ 最终兜底                                                         │
 │  东方财富 push2（本机长期不可达，仅保留历史兼容分支）                      │
 └─────────────────────────────────────────────────────────────────────────┘
+
+当天 17:00 后 —— 收盘快照，只读库
+┌─────────────────────────────────────────────────────────────────────────┐
+│  dashboard_snapshots（17:00:05 任务预取 16 个看板请求的 data 原样落库）    │
+│      ↓ 命中                                                             │
+│  直接返回快照，不再请求新浪 / 腾讯 / Tushare                              │
+│      ↓ 未命中（如翻页等未预生成参数）                                     │
+│  回源一次 → 立即入库存档 → 后续命中                                      │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
-> **口径判定**：接口按交易日自动选择链路 —— 当天且处于交易时段走实时链路，历史日期或当日盘后无实时数据时走 Tushare 日终链路。返回值始终带 `data_mode`（`realtime` / `eod`）与 `as_of`（行情时间 HH:MM:SS），前端据此渲染「实时 / 收盘」角标，避免把浏览器本地时间当成行情时间。
+> **口径判定**：接口按交易日自动选择链路 —— 当天 17:00 前走实时链路；当天 17:00 后直接读 `dashboard_snapshots` 收盘快照（不再回源）；历史日期走 Tushare 日终链路。返回值始终带 `data_mode`（`realtime` / `eod`）与 `as_of`（行情时间 HH:MM:SS），前端据此渲染「实时 / 收盘」角标，避免把浏览器本地时间当成行情时间。
 
 ---
 
@@ -142,11 +152,13 @@
 
 > 日期展示统一为 `YYYY-MM-DD`（如 2026-12-02）：顶部「交易日」、大盘速览 / 成交分析 / 大盘异动 / 情绪温度计 / 连板天梯 / 涨跌停个股 / 资金流向 / 板块排行 / 热力板块 / 热力概念等卡片标题后的日期均使用同一格式。
 
+**收盘快照（v2.4）**：交易日 17:00:05 自动把看板各接口的收盘结果写入 `dashboard_snapshots`；17:00 后打开看板直接读库，不再请求新浪 / 腾讯 / Tushare。周末与节假日读最近一个交易日的快照，历史日期查询逻辑不变。
+
 **实时快照引擎**（`backend/internal/handler/realtime_market.go`）：
 
 - 数据源：腾讯 `qt.gtimg.cn` 主源 → 新浪 `hq.sinajs.cn` 批量备源，700 只/批 × 3 并发
 - 覆盖 5500+ 只个股与三大指数，全市场快照实测 0.5–5 秒
-- 缓存：行情快照 20 秒 TTL + 后台预热线程，股票池 1 小时 TTL，过期不阻塞请求
+- 缓存：行情快照 20 秒 TTL + 后台预热线程（仅交易日 09:00–17:00 运行，17:00 后停止轮询），股票池 1 小时 TTL，过期不阻塞请求
 - 涨跌停阈值按板块区分：北交所 30%、科创板 / 创业板 20%、主板 ST 5%、主板 10%，新股首日剔除
 - 输出：涨跌家数、9 档涨跌分布、全市场成交额（万亿）、涨停 / 跌停 / 炸板数量与个股列表（含行业、状态）
 - 性能：概览接口首次约 0.9s、30 秒缓存命中约 0.06s（优化前 5.5s）；连板天梯 / 概念热度 / 前日成交额三个日终抓取改为并行 + 10 分钟缓存
@@ -601,10 +613,11 @@ astock/
 │   │   │   ├── dashboard_overview.go    # 看板大屏多源聚合（并行 EOD 抓取 + 缓存）
 │   │   │   ├── amount_analysis.go       # 成交分析（分时累计 + 增减柱 + AI 量价解读）
 │   │   │   ├── amount_trend.go          # 成交分析-近30日（成交额柱 + 上证指数折线 + 30日均额）
+│   │   │   ├── dashboard_snapshot.go    # 收盘快照：17:00 后看板接口只读库 + 收盘快照任务
 │   │   │   ├── email_daily.go           # 收盘看板邮件（15:05 三模块截图 + 异步发送 + 任务状态）
 │   │   │   ├── board_rank.go            # 板块排行（一级/二级折叠 + 3/5/20日 + 收盘快照）
 │   │   │   ├── intraday_anomaly.go      # 大盘异动（指数分时 + 二级行业异动 + 异动详情）
-│   │   │   ├── realtime_market.go       # 全市场实时快照 + 数据源探活 + 腾讯分时兜底
+│   │   │   ├── realtime_market.go       # 全市场实时快照（交易日 09:00–17:00 轮询）+ 数据源探活 + 腾讯分时兜底
 │   │   │   ├── aistockpick.go           # 隔夜套利 8 步筛选
 │   │   │   ├── stock_decision.go        # 买卖决策（腾讯实时取价 + 大盘复盘真实图表）
 │   │   │   ├── stock_search.go          # 股票「代码/名称」搜索（严格校验，仅在市股票）
@@ -828,6 +841,8 @@ QuantMind 集成 6 大渠道 A 股行情数据，多源冗余保障数据可用�
 | `GET` | `/api/market/amount-trend` | 成交分析-近30日 / 近7日（每日成交额柱 + 上证指数收盘折线 + N日均额，`?trade_date=YYYYMMDD&days=30\|7`，当日日线未入库时收盘后用腾讯分时补点） |
 | `GET` | `/api/market/board-rank` | 板块排行（`?tab=all\|industry\|concept&rule=pct\|net\|limit&period=1\|3\|5\|20&level=all\|l1\|l2&date=YYYYMMDD&dir=desc&limit=20`） |
 | `GET` | `/api/market/intraday-anomaly` | 大盘异动（上证分时 + 二级行业异动标签 + 量能 + 异动详情；`?trade_date=YYYYMMDD` 指定交易日，返回 `data_mode` / `as_of`；`?refresh=true` 跳过缓存） |
+
+> **17:00 收盘快照（v2.4）**：交易日 17:00 后，上述看板接口（`dashboard-overview`、`amount-analysis`、`amount-trend`、`board-rank`、`intraday-anomaly`，以及 `concept-heat`、`sector-heat`、`sector-fund-flow`、`ts-limit-stats`、`ts-limit-step`、`ts-moneyflow`、`ts-realtime-stats`）统一从 `dashboard_snapshots` 读库，`?refresh=true` 也不会回源；未预生成的参数组合（如翻页 / 切换规则）首次访问回源一次并自动入库存档。17:00 前逻辑不变，历史日期仍走原查询链路。
 
 #### 行情数据
 
@@ -1179,14 +1194,33 @@ docker-compose up -d
 
 - 底部导航由 5 个 tab 扩为 6 个：看板 / 行情 / 自选 / 决策 / 热榜 / **菜单**
 - 「菜单」打开与桌面左侧栏同一个抽屉，覆盖游资打板、投资资讯、大师研判、隔夜套利、金策罗盘、大雄精选、系统管理等全部页面
-- 顶栏的小汉堡按钮移除（同一功能只留一个入口）；当前页不在前 5 个 tab 时自动高亮「菜单」，提示当前位置
+- 顶栏原有的小汉堡按钮保留（不改动原有入口），底部新增「菜单」tab 作为移动端更明显的完整菜单入口；当前页不在前 5 个 tab 时自动高亮「菜单」，提示当前位置
 - 6 个 tab 改为 flex-1 均分，iPhone SE（375px）也不溢出
 
 **兼容：iPhone 刘海 / 灵动岛安全区**
 
 - 顶部移动端标题栏、侧栏抽屉、登录页统一加 `env(safe-area-inset-top / bottom)` 内边距：iPhone X 及以上的刘海/灵动岛不再遮挡页面顶部，无需先下滑才能看到内容
+- 安全区内边距只作用于移动端抽屉容器，桌面侧栏保持 v2.3 的原样
 - 根容器改用 `100dvh`（保留 `100vh` 兜底），页面滚动区底部留白改为 `calc(5rem + env(safe-area-inset-bottom))`，底部导航与 Home 指示条不压内容
 - Toast 顶部偏移叠加安全区，避免弹出提示被灵动岛挡住
+
+**修复：桌面端左侧栏滚动条**
+
+- 侧栏菜单区隐藏滚动条（`scrollbar-width: none` + `::-webkit-scrollbar { display: none }`），窗口高度略小时不再出现竖向滚动条，仍可用滚轮/触摸滚动
+- 桌面端菜单项、间距、布局与 v2.3 保持一致，未做其它改动
+
+**优化：收盘后看板数据读库（17:00 截点）**
+
+- **17:00 前逻辑不变**：交易日 09:00–17:00 全市场实时快照仍每 20 秒刷新一次（夜间/周末也不再空转）
+- **17:00:05 收盘快照任务**：先把当天实时快照取最后一次作为收盘定格值，再依次预取 16 个看板默认请求，把接口返回的 `data` 原样写入新表 `dashboard_snapshots`（`trade_date + module + param_key` 唯一，payload 为 longtext JSON）
+- **覆盖接口（12 个）**：`/market/dashboard-overview`、`/market/amount-analysis`、`/market/amount-trend`（days=30/7）、`/market/board-rank`（tab=all/industry/concept）、`/market/concept-heat`、`/market/sector-heat`、`/market/sector-fund-flow`（sector/concept）、`/market/ts-limit-stats`、`/market/ts-limit-step`、`/market/ts-moneyflow`、`/market/ts-realtime-stats`、`/market/intraday-anomaly`
+- **17:00 后读库**：`DashboardEODSnapshot` 中间件拦截上述接口，直接返回库里的快照，不再请求新浪 / 腾讯 / Tushare；`refresh=true` 也不会穿透回源
+- **按需补档**：未预生成的参数组合（如资金流第 2 页、板块排行切规则、成交趋势 days=7 首次点击）首次访问回源一次，响应自动入库存档，后续命中
+- **定时与补跑**：服务在 17:00 后重启会自动补跑当天快照（`__eod_done__` 标记防重复）；周末 / 节假日读最近一个交易日的快照；历史日期查询逻辑不变
+- **清理**：快照保留 60 天，每次任务结束自动删除更早记录
+- **新增表**：`dashboard_snapshots`（`trade_date` / `module` / `param_key` / `payload` / `created_at` / `updated_at`）
+- **涉及文件**：`backend/internal/handler/dashboard_snapshot.go`（新增，快照表 + 中间件 + 17:00 任务）、`realtime_market.go`（20 秒轮询时间窗）、`cmd/server/main.go`（AutoMigrate / 中间件 / 调度注册）
+- **2026-12-04 实测**：17 行 / 202 KB；16 个看板接口读库 23–34ms，全部 code=0；日志无 `[Realtime] refreshed`、无 `DashboardOverview` 回源；前端看板正常渲染，无控制台报错
 
 ### v2.3 补丁（2026-12-04）
 

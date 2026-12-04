@@ -32,6 +32,7 @@ func main() {
 	handler.AutoMigrateDashboardModels(repository.DB)
 	handler.AutoMigrateDecisionModels(repository.DB)
 	handler.AutoMigrateBoardRankModels(repository.DB)
+	handler.AutoMigrateDashboardSnapshot(repository.DB)
 
 	// Migrate stock_basic model (游资打板等模块的股票名称查询)
 	handler.AutoMigrateStockBasic(repository.DB)
@@ -62,6 +63,9 @@ func main() {
 
 	// 板块排行：涨速采样 + 收盘快照 + 历史补齐
 	handler.StartBoardRankWorker()
+
+	// 看板数据：交易日 17:00 后收盘快照入一次库，之后看板接口只读库
+	handler.StartDashboardEODSnapshotScheduler()
 
 	// 收盘看板邮件：交易日 15:05 截图并发送
 	handler.StartDailyEmailScheduler()
@@ -96,6 +100,7 @@ func main() {
 	auth := r.Group("/api")
 	auth.Use(middleware.AuthMiddleware())
 	auth.Use(middleware.AuditMiddleware())
+	auth.Use(handler.DashboardEODSnapshot())
 	{
 		// Profile
 		auth.GET("/profile", h.GetProfile)
