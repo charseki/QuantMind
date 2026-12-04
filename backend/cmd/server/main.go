@@ -137,7 +137,7 @@ func main() {
 		// 看板大屏 - 大盘速览+涨跌分布+情绪温度
 		auth.GET("/market/dashboard-overview", h.GetDashboardOverview) // 大盘速览(指数/涨跌分布/情绪)
 		auth.GET("/market/amount-analysis", h.GetAmountAnalysis)      // 成交分析(每小时累计成交额+量价总结)
-		auth.GET("/market/amount-trend", h.GetAmountTrend)            // 成交分析-近30日(成交额柱+上证指数折线)
+		auth.GET("/market/amount-trend", h.GetAmountTrend)            // 成交分析-近30日/近7日(成交额柱+上证指数折线)
 
 		// 板块排行(同花顺行业/概念 涨幅/主力净流入/涨跌停数/涨速)
 		auth.GET("/market/board-rank", h.GetBoardRank)

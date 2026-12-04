@@ -166,12 +166,13 @@ function DashboardCalendar({ date, onChange }) {
 }
 
 // ==================== 成交分析 · 近30日双轴图 ====================
-function AmountTrendView({ trend, loading, upCount, downCount, fallbackTotal }) {
+function AmountTrendView({ trend, loading, upCount, downCount, fallbackTotal, days = 30 }) {
   const points = trend?.points || []
   const today = trend?.today_amount || fallbackTotal || 0
   const yesterday = trend?.yesterday_amount || 0
   const avg = trend?.avg_amount || 0
   const mainNet = trend?.main_net || 0
+  const avgLabel = `${days}日平均成交额`
   const fmtWanYi = (v) => (v ? Number(v).toFixed(2) + '万亿' : '--')
   const fmtIdx = (v) => (v ? Number(v).toFixed(0) : '--')
   const dateLabel = (d) => (d && d.length === 8 ? `${d.slice(4, 6)}-${d.slice(6)}` : d)
@@ -196,7 +197,9 @@ function AmountTrendView({ trend, loading, upCount, downCount, fallbackTotal }) 
   const rightMin = Math.floor(iMin / 100) * 100
   const rightMax = Math.ceil(iMax / 100) * 100
   const rightTicks = Array.from({ length: Math.round((rightMax - rightMin) / 100) + 1 }, (_, i) => rightMin + i * 100)
-  const tickDates = [...new Set(points.map((p, i) => (i % 5 === 0 || i === points.length - 1 ? p.date : null)).filter(Boolean))]
+  // 点数少（≤10，如近7日）时逐日标日期，否则每 5 个标一次
+  const tickStep = points.length <= 10 ? 1 : 5
+  const tickDates = [...new Set(points.map((p, i) => (i % tickStep === 0 || i === points.length - 1 ? p.date : null)).filter(Boolean))]
 
   return (
     <div className="mt-3">
@@ -211,7 +214,7 @@ function AmountTrendView({ trend, loading, upCount, downCount, fallbackTotal }) 
           <p className={`text-lg font-bold tabular-nums ${today >= yesterday ? 'text-red-500' : 'text-green-500'}`}>{fmtWanYi(today)}</p>
         </div>
         <div className="px-3 py-2.5 text-center sm:text-left border-l border-gray-100">
-          <p className="text-[10px] text-gray-400 mb-0.5">30日平均成交额</p>
+          <p className="text-[10px] text-gray-400 mb-0.5">{avgLabel}</p>
           <p className="text-lg font-bold text-gray-800 tabular-nums">{fmtWanYi(avg)}</p>
         </div>
       </div>
@@ -225,7 +228,7 @@ function AmountTrendView({ trend, loading, upCount, downCount, fallbackTotal }) 
           <span className="inline-block w-5 h-[2px] rounded" style={{ background: '#F59E0B' }} />上证指数（点）
         </span>
         <span className="flex items-center gap-1.5">
-          <span className="inline-block w-5 border-t-2 border-dashed" style={{ borderColor: '#F59E0B' }} />30日平均成交额
+          <span className="inline-block w-5 border-t-2 border-dashed" style={{ borderColor: '#F59E0B' }} />{avgLabel}
         </span>
       </div>
 
@@ -442,13 +445,13 @@ export default function DashboardPage() {
     setLoading(false)
   }
 
-  // 成交分析：近30日趋势按需加载（切换 Tab 或日期时）
+  // 成交分析：近30日 / 近7日 趋势按需加载（切换 Tab 或日期时）
   useEffect(() => {
-    if (amountTab !== '30d') return
+    if (amountTab !== '30d' && amountTab !== '7d') return
     let cancelled = false
     setAmountTrendLoading(true)
     setAmountTrend(null)
-    getAmountTrend({ trade_date: date.replace(/-/g, ''), days: 30, ...(amountTrendNonce ? { refresh: 'true' } : {}) })
+    getAmountTrend({ trade_date: date.replace(/-/g, ''), days: amountTab === '7d' ? 7 : 30, ...(amountTrendNonce ? { refresh: 'true' } : {}) })
       .then((r) => { if (!cancelled && r?.code === 0) setAmountTrend(r.data) })
       .catch((e) => { if (!cancelled) console.error(e) })
       .finally(() => { if (!cancelled) setAmountTrendLoading(false) })
@@ -940,7 +943,7 @@ export default function DashboardPage() {
           </h3>
           <div className="flex items-center gap-2">
             <RefreshBtn onClick={() => {
-              if (amountTab === '30d') setAmountTrendNonce(n => n + 1)
+              if (amountTab === '30d' || amountTab === '7d') setAmountTrendNonce(n => n + 1)
               else refreshSection('amount')
             }} />
             <div className="flex rounded-lg bg-gray-100 p-0.5">
@@ -952,16 +955,21 @@ export default function DashboardPage() {
                 className={`px-3 py-1 rounded-md text-xs font-medium transition ${amountTab === '30d' ? 'bg-white text-[#513CC8] shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
                 近30日
               </button>
+              <button onClick={() => setAmountTab('7d')}
+                className={`px-3 py-1 rounded-md text-xs font-medium transition ${amountTab === '7d' ? 'bg-white text-[#513CC8] shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
+                近7日
+              </button>
             </div>
           </div>
         </div>
-        {amountTab === '30d' ? (
+        {(amountTab === '30d' || amountTab === '7d') ? (
           <AmountTrendView
             trend={amountTrend}
             loading={amountTrendLoading}
             upCount={overviewUpCount}
             downCount={overviewDownCount}
             fallbackTotal={overview?.total_amount}
+            days={amountTab === '7d' ? 7 : 30}
           />
         ) : (
         <>
