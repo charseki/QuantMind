@@ -117,7 +117,7 @@ export default function LoginPage() {
         </div>
 
         <div className="text-center mt-6 text-xs text-gray-400">
-          <p>Powered by Hermes Agent · DeepSeek · Baostock · 东方财富</p>
+          <p>Powered by Charseki.Chen · Hermes Agent · Tushare · 腾讯财经</p>
           <p className="mt-1">QuantMind v2.4 &copy; 2026</p>
         </div>
       </div>

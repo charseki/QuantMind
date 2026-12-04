@@ -120,6 +120,19 @@ func latestMarketTradeDate() string {
 		return latestDateVal
 	}
 
+	// 优先用内存实时快照的交易日：盘中每 20 秒刷新，避免为了判断日期再打腾讯。
+	rtMu.Lock()
+	snap := rtCache
+	rtStampNow := rtStamp
+	rtMu.Unlock()
+	if snap != nil && snap.TradeDate != "" {
+		today := time.Now().In(cstZone).Format("20060102")
+		if snap.TradeDate == today || time.Since(rtStampNow) < 5*time.Minute {
+			latestDateVal, latestDateAt = snap.TradeDate, time.Now()
+			return snap.TradeDate
+		}
+	}
+
 	if body, err := tcGet("http://qt.gtimg.cn/q=sh000001"); err == nil {
 		for _, line := range strings.Split(string(body), ";") {
 			s := strings.TrimSpace(line)
@@ -140,9 +153,6 @@ func latestMarketTradeDate() string {
 			}
 		}
 	}
-	rtMu.Lock()
-	snap := rtCache
-	rtMu.Unlock()
 	if snap != nil && snap.TradeDate != "" {
 		latestDateVal, latestDateAt = snap.TradeDate, time.Now()
 		return snap.TradeDate
@@ -169,14 +179,11 @@ func dashboardEODWindow(now time.Time) bool {
 	return now.Hour() >= 17
 }
 
-// dashboardEODGate 判断当前请求是否应走收盘快照。
-// 只拦截「最近一个交易日」的请求；点历史日期仍然走原来的历史查询逻辑。
+// dashboardEODGate 判断当前请求是否应走收盘/历史快照。
+//   - 最近一个交易日：17:00 后走当天收盘快照
+//   - 历史日期（早于最近交易日）：任意时间都优先读库；没有快照时首次回源并落库
 func dashboardEODGate(c *gin.Context) (tradeDate string, ok bool) {
 	if !dashboardSnapshotPaths[c.Request.URL.Path] {
-		return "", false
-	}
-	now := time.Now().In(cstZone)
-	if !dashboardEODWindow(now) {
 		return "", false
 	}
 	latest := latestMarketTradeDate()
@@ -194,9 +201,22 @@ func dashboardEODGate(c *gin.Context) (tradeDate string, ok bool) {
 	if len(req) != 8 {
 		return "", false
 	}
-	// 请求的日期早于最近交易日 → 历史数据，保持原逻辑
-	if req < latest {
+	now := time.Now().In(cstZone)
+	today := now.Format("20060102")
+	// 早于今天：数据已定格，任意时间都可以读库；首次查询会回源一次并落库
+	if req < today {
+		return req, true
+	}
+	// 未来日期不拦截
+	if req > today {
 		return "", false
+	}
+	// 今天（最近交易日）：只在 17:00 后 / 周末切到快照，17:00 前保持原有实时逻辑
+	if !dashboardEODWindow(now) {
+		return "", false
+	}
+	if latest == "" {
+		return today, true
 	}
 	return latest, true
 }
@@ -286,8 +306,9 @@ func DashboardEODSnapshot() gin.HandlerFunc {
 // ==================== 17:00 收盘快照任务 ====================
 
 // 预生成看板默认视图所需的接口；其它参数组合首次访问时按需回源并入库。
-func dashboardSnapshotWarmURLs(date string) []string {
-	return []string{
+// includeDateLess=true 时额外包含不接收日期参数的模块（仅当天/实时快照需要）。
+func dashboardSnapshotWarmURLs(date string, includeDateLess bool) []string {
+	urls := []string{
 		"/api/market/dashboard-overview?trade_date=" + date,
 		"/api/market/amount-analysis?trade_date=" + date,
 		"/api/market/amount-trend?trade_date=" + date + "&days=30",
@@ -295,16 +316,21 @@ func dashboardSnapshotWarmURLs(date string) []string {
 		"/api/market/board-rank?tab=all&rule=pct&period=1&level=all&dir=desc&date=" + date + "&limit=20",
 		"/api/market/board-rank?tab=industry&rule=pct&period=1&level=all&dir=desc&date=" + date + "&limit=20",
 		"/api/market/board-rank?tab=concept&rule=pct&period=1&level=all&dir=desc&date=" + date + "&limit=20",
-		"/api/market/concept-heat?page=1&page_size=100",
-		"/api/market/sector-heat?page=1&page_size=100",
-		"/api/market/sector-fund-flow?category=sector&page=1&page_size=100",
-		"/api/market/sector-fund-flow?category=concept&page=1&page_size=100",
 		"/api/market/ts-realtime-stats?trade_date=" + date,
 		"/api/market/ts-limit-stats?trade_date=" + date,
 		"/api/market/ts-limit-step?trade_date=" + date,
 		"/api/market/ts-moneyflow?trade_date=" + date + "&category=stock&page=1&page_size=15",
 		"/api/market/intraday-anomaly?trade_date=" + date,
 	}
+	if includeDateLess {
+		urls = append(urls,
+			"/api/market/concept-heat?page=1&page_size=100",
+			"/api/market/sector-heat?page=1&page_size=100",
+			"/api/market/sector-fund-flow?category=sector&page=1&page_size=100",
+			"/api/market/sector-fund-flow?category=concept&page=1&page_size=100",
+		)
+	}
+	return urls
 }
 
 func dashboardSnapshotDone(date string) bool {
@@ -315,16 +341,20 @@ func dashboardSnapshotDone(date string) bool {
 }
 
 // warmDashboardSnapshots 收盘后抓一次全量数据并入库存档。
-func warmDashboardSnapshots(date string) {
+// includeDateLess=true 用于当天快照（含概念/板块热度等不带日期的模块）；
+// 历史回补只用带日期的接口，避免把"当前值"写进历史日期。
+func warmDashboardSnapshots(date string, includeDateLess bool) {
 	start := time.Now()
-	log.Printf("[EODSnapshot] warming dashboard snapshots for %s", date)
+	log.Printf("[EODSnapshot] warming dashboard snapshots for %s (dateLess=%v)", date, includeDateLess)
 
-	// 收盘快照：先确保全市场实时快照是当天的（之后 20 秒轮询会停掉）
-	rtMu.Lock()
-	needRefresh := rtCache == nil || rtCache.TradeDate != date
-	rtMu.Unlock()
-	if needRefresh {
-		rtRefresh()
+	// 当天收盘快照：先确保全市场实时快照是当天的（之后 20 秒轮询会停掉）
+	if date == latestMarketTradeDate() {
+		rtMu.Lock()
+		needRefresh := rtCache == nil || rtCache.TradeDate != date
+		rtMu.Unlock()
+		if needRefresh {
+			rtRefresh()
+		}
 	}
 
 	token, err := middleware.GenerateToken(1, "eod-snapshot", "admin")
@@ -340,7 +370,7 @@ func warmDashboardSnapshots(date string) {
 	client := &http.Client{Timeout: 120 * time.Second}
 
 	okCount, failCount := 0, 0
-	for _, u := range dashboardSnapshotWarmURLs(date) {
+	for _, u := range dashboardSnapshotWarmURLs(date, includeDateLess) {
 		req, err := http.NewRequest(http.MethodGet, base+u, nil)
 		if err != nil {
 			failCount++
@@ -362,14 +392,18 @@ func warmDashboardSnapshots(date string) {
 		}
 		okCount++
 	}
+
+	// 没抓到任何数据时不要写完成标记，否则本次失败会被当成"已完成"永久跳过
+	var captured int64
+	repository.DB.Model(&DashboardSnapshot{}).
+		Where("trade_date = ? AND module <> ?", date, dashboardSnapshotDoneModule).Count(&captured)
+	if captured == 0 {
+		log.Printf("[EODSnapshot] no snapshot captured for %s, skip done marker", date)
+		return
+	}
+
 	saveDashboardSnapshot(date, dashboardSnapshotDoneModule, "", "1")
 	log.Printf("[EODSnapshot] done for %s in %dms (ok=%d fail=%d)", date, time.Since(start).Milliseconds(), okCount, failCount)
-
-	// 只保留最近 60 天，避免表无限增长
-	cutoff := time.Now().In(cstZone).AddDate(0, 0, -60).Format("20060102")
-	if err := repository.DB.Where("trade_date < ?", cutoff).Delete(&DashboardSnapshot{}).Error; err != nil {
-		log.Printf("[EODSnapshot] cleanup failed: %v", err)
-	}
 }
 
 // maybeWarmToday 仅在「今天是交易日且已过 17:00 且今天还没跑过」时执行。
@@ -387,7 +421,42 @@ func maybeWarmToday() {
 	if dashboardSnapshotDone(today) {
 		return
 	}
-	warmDashboardSnapshots(today)
+	warmDashboardSnapshots(today, true)
+}
+
+// 指定需要主动回补的历史区间（含首尾）。只用带日期的看板接口，避免把当前值写进历史。
+const (
+	dashboardHistoryBackfillStart = "20261126"
+	dashboardHistoryBackfillEnd   = "20261204"
+)
+
+// backfillDashboardHistory 启动时回补指定区间的历史快照；更早的日期等用户查询时再按需落库。
+func backfillDashboardHistory() {
+	start, err1 := time.Parse("20060102", dashboardHistoryBackfillStart)
+	end, err2 := time.Parse("20060102", dashboardHistoryBackfillEnd)
+	if err1 != nil || err2 != nil || end.Before(start) {
+		return
+	}
+	latest := latestMarketTradeDate()
+	now := time.Now().In(cstZone)
+	log.Printf("[EODSnapshot] history backfill check %s ~ %s", dashboardHistoryBackfillStart, dashboardHistoryBackfillEnd)
+
+	for d := start; !d.After(end); d = d.AddDate(0, 0, 1) {
+		ds := d.Format("20060102")
+		if !isWeekdayDate(ds) {
+			continue // 周末不落库
+		}
+		if dashboardSnapshotDone(ds) {
+			continue
+		}
+		// 当天且未到 17:00：不提前按"收盘"口径落库，交给 17:00 任务
+		if ds == latest && !dashboardEODWindow(now) {
+			continue
+		}
+		warmDashboardSnapshots(ds, false)
+		time.Sleep(2 * time.Second) // 控制 Tushare / 腾讯请求节奏
+	}
+	log.Printf("[EODSnapshot] history backfill finished")
 }
 
 // StartDashboardEODSnapshotScheduler 每天 17:00 收盘后生成一次看板快照；启动时若已过点会补跑。
@@ -396,6 +465,7 @@ func StartDashboardEODSnapshotScheduler() {
 		// 等 HTTP server 起来后再做启动补跑
 		time.Sleep(45 * time.Second)
 		maybeWarmToday()
+		go backfillDashboardHistory()
 
 		for {
 			now := time.Now().In(cstZone)
