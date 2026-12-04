@@ -39,7 +39,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="h-screen w-screen flex items-center justify-center relative overflow-hidden"
+    <div className="h-screen h-[100dvh] w-screen mobile-safe-top mobile-safe-bottom flex items-center justify-center relative overflow-hidden"
       style={{ background: 'linear-gradient(135deg, #F8F9FC 0%, #F0EDFA 40%, #E8E0FF 70%, #F8F9FC 100%)' }}>
       
       {/* Subtle animated background */}
@@ -118,7 +118,7 @@ export default function LoginPage() {
 
         <div className="text-center mt-6 text-xs text-gray-400">
           <p>Powered by Hermes Agent · DeepSeek · Baostock · 东方财富</p>
-          <p className="mt-1">QuantMind v2.3 &copy; 2026</p>
+          <p className="mt-1">QuantMind v2.4 &copy; 2026</p>
         </div>
       </div>
     </div>

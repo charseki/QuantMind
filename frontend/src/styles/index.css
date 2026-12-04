@@ -38,6 +38,7 @@ body {
 
 #root {
   height: 100vh;
+  height: 100dvh;
   width: 100vw;
 }
 
@@ -123,8 +124,13 @@ body {
 
 /* Safe area insets for iPhone notch/home indicator */
 @supports (padding: env(safe-area-inset-top)) {
-  .mobile-safe-top { padding-top: env(safe-area-inset-top); }
-  .mobile-safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+  .mobile-safe-top { padding-top: env(safe-area-inset-top, 0px); }
+  .mobile-safe-bottom { padding-bottom: env(safe-area-inset-bottom, 0px); }
+}
+
+/* 移动端页面滚动区底部留白：底部导航高度 + 全面屏 Home 指示条 */
+@media (max-width: 767px) {
+  .mobile-page-pad { padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px)); }
 }
 
 /* Touch optimization - larger tap targets on mobile */

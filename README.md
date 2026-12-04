@@ -465,6 +465,11 @@ AI 量价解读（`backend/internal/handler/amount_analysis.go`）：
 > 今日推荐发布）都支持「代码 / 名称」：6 位代码精确校验、中文名实时联想、
 > 完全同名回车直选；仅在市股票可选，未命中显示「未找到匹配的股票」，未选中不允许提交。
 
+**移动端导航**：底部固定 6 个 tab —— 看板 / 行情 / 自选 / 决策 / 热榜 / 菜单。
+前 5 个是高频页；其余页面（游资打板、投资资讯、大师研判、隔夜套利、金策罗盘、大雄精选、系统管理…）
+点「菜单」打开抽屉选择，抽屉与桌面左侧栏内容一致。当前页不属于前 5 个 tab 时，「菜单」tab 会高亮，
+用户始终知道完整菜单的入口位置。
+
 ---
 
 ## 技术栈
@@ -640,7 +645,11 @@ astock/
 ├── frontend/                             # React 前端应用
 │   ├── public/
 │   │   ├── logo.svg                     # 品牌 Logo
-│   │   └── favicon.svg                  # 浏览器图标
+│   │   ├── favicon.svg                  # 浏览器图标
+│   │   ├── manifest.webmanifest         # PWA 应用清单（standalone / 图标 / 主题色）
+│   │   ├── sw.js                        # Service Worker（离线壳 + 静态缓存 + Web Push）
+│   │   ├── icons/                       # PWA 图标（192/512/1024 + maskable + apple-touch-icon）
+│   │   └── splash/                      # iOS 启动图（9 种机型尺寸）
 │   ├── src/
 │   │   ├── components/
 │   │   │   ├── MainLayout.jsx           # 应用外壳（侧边栏 + 内容区）
@@ -1071,6 +1080,31 @@ quant.charseki.cloud {
 - 隐藏上游 `Server` 头，只暴露 `via: 1.1 Caddy`
 - MySQL / RabbitMQ / 后端 / AkShare 均不可从公网直连
 
+### PWA（iPhone 添加到主屏幕）
+
+前端已按可安装 Web App（PWA）配置，**必须通过 HTTPS 域名访问**（`https://quant.charseki.cloud`），PWA 的 Service Worker 在 `localhost` 之外只能运行于 HTTPS。
+
+**实现要点**
+
+| 文件 | 作用 |
+|------|------|
+| `frontend/public/manifest.webmanifest` | `display: standalone`、`start_url/scope: /`、主题色 `#513CC8`、192/512 普通图标 + 192/512 maskable 图标 |
+| `frontend/public/sw.js` | 离线壳：导航请求 network-first（断网回落到缓存的 `index.html`）；`/assets/` 带 hash 产物 cache-first；`/api/` 永不缓存；`install` 即 `skipWaiting` + `claim`，升级后无需重装；内置 `push` / `notificationclick` 处理 |
+| `frontend/public/icons/` | `apple-touch-icon.png`(180×180)、`icon-192/512/1024.png`、`icon-maskable-192/512.png` |
+| `frontend/public/splash/` | iOS 启动图 9 种机型（375×667 / 414×896 / 375×812 / 390×844 / 393×852 / 414×736 / 414×896 / 428×926 / 430×932 逻辑分辨率） |
+| `frontend/index.html` | `manifest`、`apple-touch-icon`、`apple-touch-startup-image`、`apple-mobile-web-app-*` 元信息 |
+| `frontend/src/main.jsx` | 生产构建下注册 `sw.js`（`updateViaCache: 'none'`） |
+| `frontend/nginx.conf` | `manifest.webmanifest` → `application/manifest+json`；`/sw.js` 不缓存并放行根作用域 |
+
+**iPhone 安装步骤**
+
+1. Safari 打开 `https://quant.charseki.cloud`，用平台账号登录一次
+2. 点底部「分享」→「添加到主屏幕」
+3. 在主屏幕长按图标 →「显示为 Web App / 作为网页 App 打开」
+4. 从主屏幕启动：无地址栏、独立应用切换卡片、独立图标与启动图；后续前端更新（重建 frontend 容器）重新打开即生效，无需重新添加
+
+> 注意：iOS 的 Web 通知要求 iOS 16.4+ 且必须从主屏幕图标启动；推送订阅需后端下发 VAPID 公钥并保存 `PushSubscription`，当前 `sw.js` 已具备接收与点击跳转能力。
+
 ### 数据库迁移
 
 QuantMind 使用 GORM AutoMigrate，启动时自动执行 Schema 迁移：
@@ -1130,6 +1164,29 @@ docker-compose up -d
 ---
 
 ## 版本记录
+
+### v2.4（2026-12-04）
+
+**新增：PWA（可安装 Web App）**
+
+- 新增 `public/manifest.webmanifest`（`display: standalone`，`start_url`/`scope` = `/`，主题色 `#513CC8`，192/512 + maskable 图标）与 `public/sw.js`（离线壳、静态资源缓存、`/api/` 不缓存、新版本 `skipWaiting`+`claim`、`push`/`notificationclick`）
+- 用 Chromium 生成的品牌图标：`icons/apple-touch-icon.png`(180)、`icon-192/512/1024`、`icon-maskable-192/512`；iOS 启动图 9 种机型（`public/splash/*.jpg`）
+- `index.html` 补 `manifest`、`apple-touch-icon`、`apple-touch-startup-image`、`apple-mobile-web-app-*`；生产构建下由 `main.jsx` 注册 Service Worker
+- `nginx.conf` 为 `/manifest.webmanifest` 指定 `application/manifest+json`，`/sw.js` 强制不缓存并设置 `Service-Worker-Allowed: /`
+- 效果：`https://quant.charseki.cloud` 在 iPhone Safari「添加到主屏幕」后即为独立 App（无地址栏、独立切换卡片、启动图、可接收 Web Push），网页升级后重新打开即更新，无需重装
+
+**新增：移动端完整菜单入口**
+
+- 底部导航由 5 个 tab 扩为 6 个：看板 / 行情 / 自选 / 决策 / 热榜 / **菜单**
+- 「菜单」打开与桌面左侧栏同一个抽屉，覆盖游资打板、投资资讯、大师研判、隔夜套利、金策罗盘、大雄精选、系统管理等全部页面
+- 顶栏的小汉堡按钮移除（同一功能只留一个入口）；当前页不在前 5 个 tab 时自动高亮「菜单」，提示当前位置
+- 6 个 tab 改为 flex-1 均分，iPhone SE（375px）也不溢出
+
+**兼容：iPhone 刘海 / 灵动岛安全区**
+
+- 顶部移动端标题栏、侧栏抽屉、登录页统一加 `env(safe-area-inset-top / bottom)` 内边距：iPhone X 及以上的刘海/灵动岛不再遮挡页面顶部，无需先下滑才能看到内容
+- 根容器改用 `100dvh`（保留 `100vh` 兜底），页面滚动区底部留白改为 `calc(5rem + env(safe-area-inset-bottom))`，底部导航与 Home 指示条不压内容
+- Toast 顶部偏移叠加安全区，避免弹出提示被灵动岛挡住
 
 ### v2.3 补丁（2026-12-04）
 

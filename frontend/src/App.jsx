@@ -44,7 +44,7 @@ function App() {
 
   return (
     <BrowserRouter>
-      <Toaster position="top-right" toastOptions={{
+      <Toaster position="top-right" containerStyle={{ top: 'calc(env(safe-area-inset-top, 0px) + 16px)' }} toastOptions={{
         style: { background: '#FFFFFF', color: '#1A1A2E', border: '1px solid #E5E7EB', boxShadow: '0 10px 25px rgba(0,0,0,0.1)' }
       }} />
       <Routes>
